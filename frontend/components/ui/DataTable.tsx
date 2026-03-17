@@ -1,0 +1,114 @@
+import { PropsWithChildren, ReactNode } from 'react';
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+
+import { theme } from '@/constants/theme';
+import { Card } from './Card';
+
+type DataTableProps = {
+  title?: string;
+  columns: string[];
+  rows: ReactNode[][];
+  rowKeys?: string[];
+  onRowPress?: (index: number) => void;
+  columnWidths?: number[];
+};
+
+export function DataTable({ title, columns, rows, rowKeys, onRowPress, columnWidths }: DataTableProps) {
+  return (
+    <Card style={styles.card}>
+      {title ? <Text style={styles.title}>{title}</Text> : null}
+      <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+        <View>
+          <View style={[styles.row, styles.header]}>
+            {columns.map((col, colIndex) => (
+              <Text
+                key={col}
+                style={[
+                  styles.cell,
+                  styles.headerText,
+                  columnWidths?.[colIndex] ? { width: columnWidths[colIndex], minWidth: columnWidths[colIndex] } : null,
+                ]}
+              >
+                {col}
+              </Text>
+            ))}
+          </View>
+          {rows.map((row, index) => {
+            const content = (
+              <>
+                {row.map((cell, cellIndex) => (
+                  <View
+                    key={`cell-${index}-${cellIndex}`}
+                    style={[
+                      styles.cell,
+                      columnWidths?.[cellIndex] ? { width: columnWidths[cellIndex], minWidth: columnWidths[cellIndex] } : null,
+                    ]}
+                  >
+                    {typeof cell === 'string' || typeof cell === 'number' ? (
+                      <Text style={styles.cellText}>{cell}</Text>
+                    ) : (
+                      cell
+                    )}
+                  </View>
+                ))}
+              </>
+            );
+
+            const rowKey = rowKeys?.[index] ?? `row-${index}`;
+            return (
+              <Pressable
+                key={rowKey}
+                style={({ hovered }) => [styles.row, hovered && styles.rowHover]}
+                onPress={() => onRowPress?.(index)}
+              >
+                {content}
+              </Pressable>
+            );
+          })}
+        </View>
+      </ScrollView>
+    </Card>
+  );
+}
+
+const styles = StyleSheet.create({
+  card: {
+    padding: theme.spacing.md,
+  },
+  title: {
+    fontFamily: theme.font.heading,
+    fontSize: 16,
+    color: theme.colors.ink,
+    marginBottom: theme.spacing.md,
+  },
+  row: {
+    flexDirection: 'row',
+    borderBottomWidth: 1,
+    borderBottomColor: theme.colors.border,
+    paddingVertical: theme.spacing.sm,
+  },
+  rowHover: {
+    backgroundColor: '#F6F8FB',
+  },
+  header: {
+    borderBottomWidth: 1,
+    borderBottomColor: theme.colors.border,
+    backgroundColor: '#F8FAFC',
+  },
+  cell: {
+    minWidth: 130,
+    paddingRight: theme.spacing.md,
+  },
+  headerText: {
+    fontFamily: theme.font.body,
+    textTransform: 'uppercase',
+    letterSpacing: 1,
+    fontSize: 11,
+    color: theme.colors.slate,
+  },
+  cellText: {
+    fontFamily: theme.font.body,
+    fontSize: 14,
+    color: theme.colors.ink,
+  },
+});

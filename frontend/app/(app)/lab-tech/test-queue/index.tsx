@@ -28,7 +28,7 @@ export default function TestQueue() {
         <Text style={styles.sectionTitle}>Queue Filters</Text>
         <FiltersBar>
           <SearchInput placeholder="Search by patient, test, order" />
-          <SelectField label="Filter" placeholder="Pending" />
+          <SelectField label="Filter" placeholder="Samples Waiting" />
           <SelectField label="Priority" placeholder="All" />
         </FiltersBar>
       </FormCard>
@@ -41,7 +41,7 @@ export default function TestQueue() {
           order.id,
           order.patientName,
           order.tests.map((t) => t.name).join(', '),
-          <StatusBadge status={order.status === 'In Progress' || order.status === 'Ready for Testing' ? 'in-progress' : 'pending'} />,
+          <StatusBadge status={order.status === 'In Progress' || order.status === 'Ready for Testing' ? 'in-progress' : 'samples-waiting'} />,
           <PrimaryButton
             label={order.status === 'In Progress' || order.status === 'Ready for Testing' ? 'Open Result' : 'Start Test'}
             tone={order.status === 'In Progress' || order.status === 'Ready for Testing' ? 'default' : 'blue'}

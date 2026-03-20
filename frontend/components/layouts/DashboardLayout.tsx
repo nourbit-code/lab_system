@@ -1,4 +1,4 @@
-import { PropsWithChildren } from 'react';
+import { PropsWithChildren, ReactNode } from 'react';
 import { ScrollView, StyleSheet, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
@@ -8,13 +8,14 @@ import { PageHeader } from '../ui/PageHeader';
 type DashboardLayoutProps = PropsWithChildren<{
   title: string;
   subtitle?: string;
+  headerAction?: ReactNode;
 }>;
 
-export function DashboardLayout({ title, subtitle, children }: DashboardLayoutProps) {
+export function DashboardLayout({ title, subtitle, headerAction, children }: DashboardLayoutProps) {
   return (
     <SafeAreaView style={styles.safe}>
       <ScrollView contentContainerStyle={styles.container} style={styles.scroll}>
-        <PageHeader title={title} subtitle={subtitle} />
+        <PageHeader title={title} subtitle={subtitle} action={headerAction} />
         <View style={styles.content}>{children}</View>
       </ScrollView>
     </SafeAreaView>

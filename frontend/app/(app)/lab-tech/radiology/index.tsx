@@ -13,12 +13,14 @@ import { FormCard } from '@/components/ui/FormCard';
 import { theme } from '@/constants/theme';
 import { useOrders } from '@/hooks/useOrders';
 
-const statusOptions = ['All', 'Ready for Imaging', 'In Progress', 'Completed'] as const;
+const statusOptions = ['All', 'Samples Waiting', 'In Progress', 'Completed'] as const;
 
 type StatusFilter = typeof statusOptions[number];
 
 function normalizeStatus(status: string) {
-  if (status === 'Pending Sample Collection') return 'Ready for Imaging';
+  if (status === 'Pending Sample Collection' || status === 'Ready for Testing' || status === 'Pending') {
+    return 'Samples Waiting';
+  }
   return status;
 }
 
@@ -35,7 +37,10 @@ export default function RadiologyDashboard() {
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('All');
   const [search, setSearch] = useState('');
 
-  const imagingOrders = useMemo(() => orders.filter((order) => hasImaging(order)), [orders]);
+  const imagingOrders = useMemo(
+    () => orders.filter((order) => hasImaging(order) && order.status !== 'Cancelled'),
+    [orders],
+  );
 
   const filtered = useMemo(() => {
     const query = search.trim().toLowerCase();
@@ -73,7 +78,7 @@ export default function RadiologyDashboard() {
       <DataTable
         title="Imaging Orders"
         columns={['Order', 'Patient', 'Tests', 'Status', 'Action']}
-        columnWidths={[90, 170, 320, 140, 160]}
+        columnWidths={[90, 170, 320, 160, 160]}
         rows={filtered.map((order) => [
           order.id,
           order.patientName,
@@ -84,7 +89,7 @@ export default function RadiologyDashboard() {
                 ? 'completed'
                 : order.status === 'In Progress' || order.status === 'Ready for Testing'
                   ? 'in-progress'
-                  : 'pending'
+                  : 'samples-waiting'
             }
           />,
           <PrimaryButton

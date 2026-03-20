@@ -3,21 +3,24 @@ import { StyleSheet, Text, View } from 'react-native';
 import { theme } from '@/constants/theme';
 
 type StatusBadgeProps = {
-  status: 'pending' | 'completed' | 'cancelled' | 'in-progress' | 'ready';
+  status: 'samples-waiting' | 'completed' | 'cancelled' | 'in-progress';
 };
 
 const statusMap = {
-  pending: { label: 'Pending', color: '#F59E0B', background: '#FEF3C7' },
+  'samples-waiting': { label: 'Samples Waiting', color: '#F59E0B', background: '#FEF3C7' },
   completed: { label: 'Completed', color: '#059669', background: '#D1FAE5' },
   cancelled: { label: 'Cancelled', color: '#DC2626', background: '#FEE2E2' },
   'in-progress': { label: 'In Progress', color: '#2563EB', background: '#DBEAFE' },
-  ready: { label: 'Ready', color: '#0F766E', background: '#CCFBF1' },
 };
 
 export function StatusBadge({ status }: StatusBadgeProps) {
   const tone = statusMap[status];
   return (
-    <View style={[styles.badge, { backgroundColor: tone.background }]}> 
+    <View
+      style={[styles.badge, { backgroundColor: tone.background }]}
+      accessible
+      accessibilityLabel={`Status: ${tone.label}`}
+    >
       <Text style={[styles.text, { color: tone.color }]}>{tone.label}</Text>
     </View>
   );

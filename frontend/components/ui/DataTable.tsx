@@ -1,5 +1,5 @@
-import { PropsWithChildren, ReactNode } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ReactNode } from 'react';
+import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { theme } from '@/constants/theme';
 import { Card } from './Card';
@@ -11,9 +11,61 @@ type DataTableProps = {
   rowKeys?: string[];
   onRowPress?: (index: number) => void;
   columnWidths?: number[];
+  rowA11yLabels?: string[];
+  bodyMaxHeight?: number;
+  showsVerticalScrollIndicator?: boolean;
 };
 
-export function DataTable({ title, columns, rows, rowKeys, onRowPress, columnWidths }: DataTableProps) {
+export function DataTable({
+  title,
+  columns,
+  rows,
+  rowKeys,
+  onRowPress,
+  columnWidths,
+  rowA11yLabels,
+  bodyMaxHeight,
+  showsVerticalScrollIndicator = true,
+}: DataTableProps) {
+  const body = (
+    <>
+      {rows.map((row, index) => {
+        const content = (
+          <>
+            {row.map((cell, cellIndex) => (
+              <View
+                key={`cell-${index}-${cellIndex}`}
+                style={[
+                  styles.cell,
+                  columnWidths?.[cellIndex] ? { width: columnWidths[cellIndex], minWidth: columnWidths[cellIndex] } : null,
+                ]}
+              >
+                {typeof cell === 'string' || typeof cell === 'number' ? (
+                  <Text style={styles.cellText}>{cell}</Text>
+                ) : (
+                  cell
+                )}
+              </View>
+            ))}
+          </>
+        );
+
+        const rowKey = rowKeys?.[index] ?? `row-${index}`;
+        return (
+          <Pressable
+            key={rowKey}
+            style={({ hovered }) => [styles.row, hovered && styles.rowHover]}
+            onPress={() => onRowPress?.(index)}
+            accessibilityRole={onRowPress ? 'button' : undefined}
+            accessibilityLabel={rowA11yLabels?.[index]}
+          >
+            {content}
+          </Pressable>
+        );
+      })}
+    </>
+  );
+
   return (
     <Card style={styles.card}>
       {title ? <Text style={styles.title}>{title}</Text> : null}
@@ -28,43 +80,25 @@ export function DataTable({ title, columns, rows, rowKeys, onRowPress, columnWid
                   styles.headerText,
                   columnWidths?.[colIndex] ? { width: columnWidths[colIndex], minWidth: columnWidths[colIndex] } : null,
                 ]}
+                accessibilityRole="header"
               >
                 {col}
               </Text>
             ))}
           </View>
-          {rows.map((row, index) => {
-            const content = (
-              <>
-                {row.map((cell, cellIndex) => (
-                  <View
-                    key={`cell-${index}-${cellIndex}`}
-                    style={[
-                      styles.cell,
-                      columnWidths?.[cellIndex] ? { width: columnWidths[cellIndex], minWidth: columnWidths[cellIndex] } : null,
-                    ]}
-                  >
-                    {typeof cell === 'string' || typeof cell === 'number' ? (
-                      <Text style={styles.cellText}>{cell}</Text>
-                    ) : (
-                      cell
-                    )}
-                  </View>
-                ))}
-              </>
-            );
-
-            const rowKey = rowKeys?.[index] ?? `row-${index}`;
-            return (
-              <Pressable
-                key={rowKey}
-                style={({ hovered }) => [styles.row, hovered && styles.rowHover]}
-                onPress={() => onRowPress?.(index)}
-              >
-                {content}
-              </Pressable>
-            );
-          })}
+          {bodyMaxHeight ? (
+            Platform.OS === 'web' ? (
+              <View style={[styles.bodyScrollWeb, { maxHeight: bodyMaxHeight }]}>
+                {body}
+              </View>
+            ) : (
+              <ScrollView style={{ maxHeight: bodyMaxHeight }} showsVerticalScrollIndicator={showsVerticalScrollIndicator}>
+                {body}
+              </ScrollView>
+            )
+          ) : (
+            body
+          )}
         </View>
       </ScrollView>
     </Card>
@@ -110,5 +144,9 @@ const styles = StyleSheet.create({
     fontFamily: theme.font.body,
     fontSize: 14,
     color: theme.colors.ink,
+  },
+  bodyScrollWeb: {
+    overflowY: 'auto',
+    scrollbarWidth: 'thin',
   },
 });

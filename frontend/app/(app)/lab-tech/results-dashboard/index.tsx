@@ -12,12 +12,14 @@ import { FormCard } from '@/components/ui/FormCard';
 import { theme } from '@/constants/theme';
 import { useOrders } from '@/hooks/useOrders';
 
-const statusOptions = ['All', 'Ready for Testing', 'In Progress', 'Completed'] as const;
+const statusOptions = ['All', 'Samples Waiting', 'In Progress', 'Completed'] as const;
 
 type StatusFilter = typeof statusOptions[number];
 
 function normalizeStatus(status: string) {
-  if (status === 'Pending Sample Collection') return 'Ready for Testing';
+  if (status === 'Pending Sample Collection' || status === 'Ready for Testing' || status === 'Pending') {
+    return 'Samples Waiting';
+  }
   return status;
 }
 
@@ -30,6 +32,7 @@ export default function ResultsDashboard() {
   const filtered = useMemo(() => {
     const query = search.trim().toLowerCase();
     return orders.filter((order) => {
+      if (order.status === 'Cancelled') return false;
       const status = normalizeStatus(order.status);
       if (statusFilter !== 'All' && status !== statusFilter) return false;
       if (!query) return true;
@@ -63,7 +66,7 @@ export default function ResultsDashboard() {
       <DataTable
         title="Results"
         columns={['Order', 'Patient', 'Tests', 'Status', 'Action']}
-        columnWidths={[90, 170, 320, 140, 150]}
+        columnWidths={[90, 170, 320, 160, 150]}
         rows={filtered.map((order) => [
           order.id,
           order.patientName,
@@ -74,7 +77,7 @@ export default function ResultsDashboard() {
                 ? 'completed'
                 : order.status === 'In Progress' || order.status === 'Ready for Testing'
                   ? 'in-progress'
-                  : 'pending'
+                  : 'samples-waiting'
             }
           />,
           <Pressable

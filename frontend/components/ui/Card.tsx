@@ -30,12 +30,12 @@ const styles = StyleSheet.create({
     borderColor: theme.colors.border,
     shadowColor: '#0F172A',
     shadowOffset: { width: 0, height: 10 },
-    shadowOpacity: 0.08,
-    shadowRadius: 24,
+    shadowOpacity: 0.06,
+    shadowRadius: 28,
     elevation: 4,
   },
   cardHover: {
     borderColor: '#D6DDE6',
-    shadowOpacity: 0.12,
+    shadowOpacity: 0.1,
   },
 });

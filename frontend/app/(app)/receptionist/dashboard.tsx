@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { View, StyleSheet, Text, Pressable } from 'react-native';
 import { useRouter, type Href } from 'expo-router';
+import { Ionicons } from '@expo/vector-icons';
 
 import { DashboardLayout } from '@/components/layouts/DashboardLayout';
 import { StatCard } from '@/components/ui/StatCard';
@@ -11,24 +12,24 @@ import { theme } from '@/constants/theme';
 import { useOrders, Order } from '@/hooks/useOrders';
 import { usePatients } from '@/hooks/usePatients';
 
-const statusOptions = ['All', 'Waiting', 'In Lab', 'Completed', 'Cancelled'] as const;
+const statusOptions = ['All', 'Samples Waiting', 'In Progress', 'Completed', 'Cancelled'] as const;
 
 type StatusFilter = typeof statusOptions[number];
 
-type BadgeStatus = 'pending' | 'completed' | 'cancelled' | 'in-progress' | 'ready';
+type BadgeStatus = 'samples-waiting' | 'completed' | 'cancelled' | 'in-progress';
 
 function normalizeStatus(status: Order['status']) {
-  if (status === 'Pending Sample Collection') return 'Pending';
+  if (status === 'Pending Sample Collection' || status === 'Pending') return 'Samples Waiting';
   if (status === 'Ready for Testing') return 'In Progress';
   return status;
 }
 
 function mapStatusToBadge(status: string): BadgeStatus {
-  if (status === 'Pending' || status === 'Waiting') return 'pending';
-  if (status === 'In Progress' || status === 'In Lab') return 'in-progress';
+  if (status === 'Samples Waiting') return 'samples-waiting';
+  if (status === 'In Progress') return 'in-progress';
   if (status === 'Completed') return 'completed';
   if (status === 'Cancelled') return 'cancelled';
-  return 'ready';
+  return 'samples-waiting';
 }
 
 export default function ReceptionistDashboard() {
@@ -46,14 +47,14 @@ export default function ReceptionistDashboard() {
 
   const statusCounts = useMemo(() => {
     const counts = {
-      pending: 0,
+      samplesWaiting: 0,
       inProgress: 0,
       completed: 0,
       cancelled: 0,
     };
     orders.forEach((order) => {
       const status = normalizeStatus(order.status);
-      if (status === 'Pending') counts.pending += 1;
+      if (status === 'Samples Waiting') counts.samplesWaiting += 1;
       if (status === 'In Progress') counts.inProgress += 1;
       if (status === 'Completed') counts.completed += 1;
       if (status === 'Cancelled') counts.cancelled += 1;
@@ -70,29 +71,18 @@ export default function ReceptionistDashboard() {
   const filteredOrders = useMemo(() => {
     return orders.filter((order) => {
       const status = normalizeStatus(order.status);
-      const mapped = status === 'Pending'
-        ? 'Waiting'
-        : status === 'In Progress'
-          ? 'In Lab'
-          : status;
-      if (statusFilter !== 'All' && mapped !== statusFilter) return false;
+      if (statusFilter !== 'All' && status !== statusFilter) return false;
       return true;
     });
   }, [orders, statusFilter]);
 
   const patientRows = useMemo(() => {
     return filteredOrders.map((order) => {
-      const status = normalizeStatus(order.status);
-      const mapped = status === 'Pending'
-        ? 'Waiting'
-        : status === 'In Progress'
-          ? 'In Lab'
-          : status;
       return [
         `#${order.id}`,
         order.patientName,
         order.tests.map((test) => test.name).join(', '),
-        <StatusBadge status={mapStatusToBadge(mapped)} />,
+        <StatusBadge status={mapStatusToBadge(normalizeStatus(order.status))} />,
         order.date,
       ];
     });
@@ -101,15 +91,40 @@ export default function ReceptionistDashboard() {
   return (
     <DashboardLayout title="Reception Dashboard">
       <FormCard>
-        <Text style={styles.sectionTitle}>Today’s Snapshot</Text>
+        <Text style={styles.sectionTitle}>Today's Snapshot</Text>
         <View style={styles.stats}>
-          <StatCard label="Today's Appointments" value={ordersToday.length} />
-          <StatCard label="Patients Waiting" value={statusCounts.pending} tone="accent" />
-          <StatCard label="Pending Lab Requests" value={statusCounts.pending} />
-          <StatCard label="In Progress Tests" value={statusCounts.inProgress} />
-          <StatCard label="Completed Tests" value={statusCounts.completed} />
-        <StatCard label="Payments Received" value={`${paymentsReceived} EGP`} />
-      </View>
+          <StatCard
+            label="Today's Appointments"
+            value={ordersToday.length}
+            icon={<Ionicons name="calendar-outline" size={18} color={theme.colors.accent} />}
+          />
+          <StatCard
+            label="Samples Waiting"
+            value={statusCounts.samplesWaiting}
+            tone="accent"
+            icon={<Ionicons name="hourglass-outline" size={18} color={theme.colors.accent} />}
+          />
+          <StatCard
+            label="Pending Lab Requests"
+            value={statusCounts.samplesWaiting}
+            icon={<Ionicons name="documents-outline" size={18} color={theme.colors.accent} />}
+          />
+          <StatCard
+            label="In Progress Tests"
+            value={statusCounts.inProgress}
+            icon={<Ionicons name="pulse-outline" size={18} color={theme.colors.accent} />}
+          />
+          <StatCard
+            label="Completed Tests"
+            value={statusCounts.completed}
+            icon={<Ionicons name="checkmark-done-outline" size={18} color={theme.colors.accent} />}
+          />
+          <StatCard
+            label="Payments Received"
+            value={`${paymentsReceived} EGP`}
+            icon={<Ionicons name="card-outline" size={18} color={theme.colors.accent} />}
+          />
+        </View>
       </FormCard>
 
       <FormCard>
@@ -154,7 +169,7 @@ export default function ReceptionistDashboard() {
 
       <DataTable
         columns={['Order', 'Patient', 'Tests', 'Status', 'Date']}
-        columnWidths={[90, 170, 340, 130, 130]}
+        columnWidths={[90, 170, 340, 160, 130]}
         rows={patientRows}
         rowKeys={filteredOrders.map((order) => order.id)}
         onRowPress={(index) => {

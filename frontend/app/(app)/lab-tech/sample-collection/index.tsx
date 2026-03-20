@@ -293,7 +293,7 @@ export default function SampleCollection() {
             </View>
             <View style={styles.summaryRow}>
               <Text style={styles.summaryLabel}>Collection Status</Text>
-              <StatusBadge status="pending" />
+              <StatusBadge status="samples-waiting" />
             </View>
           </FormCard>
 

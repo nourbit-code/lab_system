@@ -17,7 +17,7 @@ import { InfoCard } from '@/components/ui/InfoCard';
 import { theme } from '@/constants/theme';
 import { useOrders, Order } from '@/hooks/useOrders';
 
-const statusOptions = ['All', 'Pending', 'In Progress', 'Completed', 'Cancelled'] as const;
+const statusOptions = ['All', 'Samples Waiting', 'In Progress', 'Completed', 'Cancelled'] as const;
 const sampleOptions = ['All', 'Blood', 'Urine', 'Stool', 'Swab', 'Tissue', 'Imaging'] as const;
 const dateOptions = ['Today', 'This Week', 'Custom Range'] as const;
 
@@ -86,7 +86,7 @@ function LineChartSvg({
 }
 
 function normalizeStatus(status: Order['status']) {
-  if (status === 'Pending Sample Collection') return 'Pending';
+  if (status === 'Pending Sample Collection' || status === 'Pending') return 'Samples Waiting';
   if (status === 'Ready for Testing') return 'In Progress';
   return status;
 }
@@ -216,14 +216,14 @@ export default function ReceptionistOrders() {
   const orderStats = useMemo(() => {
     const ordersToday = orders.filter((order) => order.date === todayIso);
     const counts = {
-      pending: 0,
+      samplesWaiting: 0,
       inProgress: 0,
       completed: 0,
       cancelled: 0,
     };
     ordersToday.forEach((order) => {
       const status = normalizeStatus(order.status);
-      if (status === 'Pending') counts.pending += 1;
+      if (status === 'Samples Waiting') counts.samplesWaiting += 1;
       if (status === 'In Progress') counts.inProgress += 1;
       if (status === 'Completed') counts.completed += 1;
       if (status === 'Cancelled') counts.cancelled += 1;
@@ -242,7 +242,7 @@ export default function ReceptionistOrders() {
     }));
 
     const series = {
-      pending: monthKeys.map((m) => ({ ...m, value: 0 })),
+      samplesWaiting: monthKeys.map((m) => ({ ...m, value: 0 })),
       inProgress: monthKeys.map((m) => ({ ...m, value: 0 })),
       completed: monthKeys.map((m) => ({ ...m, value: 0 })),
       cancelled: monthKeys.map((m) => ({ ...m, value: 0 })),
@@ -253,8 +253,8 @@ export default function ReceptionistOrders() {
       if (!orderDate) return;
       const key = `${orderDate.getFullYear()}-${orderDate.getMonth()}`;
       const status = normalizeStatus(order.status);
-      const target = status === 'Pending'
-        ? series.pending
+      const target = status === 'Samples Waiting'
+        ? series.samplesWaiting
         : status === 'In Progress'
           ? series.inProgress
           : status === 'Completed'
@@ -332,7 +332,7 @@ export default function ReceptionistOrders() {
       <View style={styles.summaryGrid}>
         {[
           { label: 'Orders Today', value: orderStats.ordersToday, tone: styles.summaryTonePrimary },
-          { label: 'Pending Orders', value: orderStats.pending, tone: styles.summaryToneWarn },
+          { label: 'Samples Waiting', value: orderStats.samplesWaiting, tone: styles.summaryToneWarn },
           { label: 'In Progress', value: orderStats.inProgress, tone: styles.summaryToneInfo },
           { label: 'Completed', value: orderStats.completed, tone: styles.summaryToneSuccess },
           { label: 'Cancelled', value: orderStats.cancelled, tone: styles.summaryToneDanger },
@@ -350,7 +350,7 @@ export default function ReceptionistOrders() {
         <View style={styles.chartWrap}>
           <View style={styles.metricColumn}>
             {[
-              { key: 'pending', label: 'Pending', color: '#F59E0B' },
+              { key: 'samplesWaiting', label: 'Samples Waiting', color: '#F59E0B' },
               { key: 'inProgress', label: 'In Progress', color: '#2563EB' },
               { key: 'completed', label: 'Completed', color: '#059669' },
               { key: 'cancelled', label: 'Cancelled', color: '#DC2626' },
@@ -365,7 +365,7 @@ export default function ReceptionistOrders() {
             <View style={styles.chartYAxis}>
               {(() => {
                 const allValues = [
-                  ...timeSeries.series.pending.map((p) => p.value),
+                  ...timeSeries.series.samplesWaiting.map((p) => p.value),
                   ...timeSeries.series.inProgress.map((p) => p.value),
                   ...timeSeries.series.completed.map((p) => p.value),
                   ...timeSeries.series.cancelled.map((p) => p.value),
@@ -389,7 +389,7 @@ export default function ReceptionistOrders() {
                   height={120}
                   labels={timeSeries.monthLabels}
                   series={[
-                    { values: timeSeries.series.pending.map((p) => p.value), color: '#F59E0B' },
+                    { values: timeSeries.series.samplesWaiting.map((p) => p.value), color: '#F59E0B' },
                     { values: timeSeries.series.inProgress.map((p) => p.value), color: '#2563EB' },
                     { values: timeSeries.series.completed.map((p) => p.value), color: '#059669' },
                     { values: timeSeries.series.cancelled.map((p) => p.value), color: '#DC2626' },
@@ -446,7 +446,7 @@ export default function ReceptionistOrders() {
 
       <DataTable
         columns={['Order ID', 'Patient Name', 'Patient ID', 'Tests', 'Sample Type', 'Status', 'Date', 'Actions']}
-        columnWidths={[110, 160, 120, 260, 140, 110, 120, 220]}
+        columnWidths={[110, 160, 120, 260, 140, 160, 120, 220]}
         rows={sorted.map((order) => {
           const samples = getSampleTypes(order).join(', ');
           const status = normalizeStatus(order.status);

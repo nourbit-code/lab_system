@@ -1,3 +1,4 @@
+import { ReactNode } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 
 import { theme } from '@/constants/theme';
@@ -5,13 +6,19 @@ import { theme } from '@/constants/theme';
 type PageHeaderProps = {
   title: string;
   subtitle?: string;
+  action?: ReactNode;
 };
 
-export function PageHeader({ title, subtitle }: PageHeaderProps) {
+export function PageHeader({ title, subtitle, action }: PageHeaderProps) {
   return (
     <View style={styles.wrapper}>
-      <Text style={styles.title}>{title}</Text>
-      {subtitle ? <Text style={styles.subtitle}>{subtitle}</Text> : null}
+      <View style={styles.row}>
+        <View style={styles.textBlock}>
+          <Text style={styles.title}>{title}</Text>
+          {subtitle ? <Text style={styles.subtitle}>{subtitle}</Text> : null}
+        </View>
+        {action ? <View style={styles.action}>{action}</View> : null}
+      </View>
     </View>
   );
 }
@@ -19,6 +26,21 @@ export function PageHeader({ title, subtitle }: PageHeaderProps) {
 const styles = StyleSheet.create({
   wrapper: {
     gap: theme.spacing.xs,
+  },
+  row: {
+    flexDirection: 'row',
+    gap: theme.spacing.md,
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    justifyContent: 'space-between',
+  },
+  textBlock: {
+    flex: 1,
+    minWidth: 240,
+    gap: theme.spacing.xs,
+  },
+  action: {
+    minWidth: 220,
   },
   title: {
     fontFamily: theme.font.heading,

@@ -85,10 +85,17 @@ function LineChartSvg({
   return <View ref={containerRef} style={{ width, height }} />;
 }
 
-function normalizeStatus(status: Order['status']) {
-  if (status === 'Pending Sample Collection' || status === 'Pending') return 'Samples Waiting';
-  if (status === 'Ready for Testing') return 'In Progress';
-  return status;
+function isImagingOrder(order: Order) {
+  return order.tests.some((test) => test.sample === 'Imaging');
+}
+
+function normalizeStatus(order: Order) {
+  if (isImagingOrder(order)) {
+    return order.status === 'Completed' ? 'Completed' : 'In Progress';
+  }
+  if (order.status === 'Pending Sample Collection' || order.status === 'Pending') return 'Samples Waiting';
+  if (order.status === 'Ready for Testing') return 'In Progress';
+  return order.status;
 }
 
 function getSampleTypes(order: Order) {
@@ -222,7 +229,7 @@ export default function ReceptionistOrders() {
       cancelled: 0,
     };
     ordersToday.forEach((order) => {
-      const status = normalizeStatus(order.status);
+      const status = normalizeStatus(order);
       if (status === 'Samples Waiting') counts.samplesWaiting += 1;
       if (status === 'In Progress') counts.inProgress += 1;
       if (status === 'Completed') counts.completed += 1;
@@ -252,7 +259,7 @@ export default function ReceptionistOrders() {
       const orderDate = parseDate(order.date);
       if (!orderDate) return;
       const key = `${orderDate.getFullYear()}-${orderDate.getMonth()}`;
-      const status = normalizeStatus(order.status);
+      const status = normalizeStatus(order);
       const target = status === 'Samples Waiting'
         ? series.samplesWaiting
         : status === 'In Progress'
@@ -278,7 +285,7 @@ export default function ReceptionistOrders() {
     weekStart.setDate(today.getDate() - 6);
 
     return orders.filter((order) => {
-      const displayStatus = normalizeStatus(order.status);
+      const displayStatus = normalizeStatus(order);
       if (statusFilter !== 'All' && displayStatus !== statusFilter) return false;
 
       const samples = getSampleTypes(order);
@@ -449,7 +456,7 @@ export default function ReceptionistOrders() {
         columnWidths={[110, 160, 120, 260, 140, 160, 120, 220]}
         rows={sorted.map((order) => {
           const samples = getSampleTypes(order).join(', ');
-          const status = normalizeStatus(order.status);
+          const status = normalizeStatus(order);
           const isCancelled = status === 'Cancelled';
           return [
             `#${order.id}`,
@@ -492,7 +499,7 @@ export default function ReceptionistOrders() {
             <Text style={styles.drawerTitle}>Order #{selected.id}</Text>
             <InfoCard title="Patient" value={selected.patientName} />
             <InfoCard title="Patient ID" value={selected.patientId} />
-            <InfoCard title="Status" value={normalizeStatus(selected.status)} />
+            <InfoCard title="Status" value={normalizeStatus(selected)} />
             <InfoCard title="Date" value={selected.date} />
             <InfoCard title="Tests" value={selected.tests.map((t) => t.name).join(', ')} />
             <InfoCard title="Sample Types" value={getSampleTypes(selected).join(', ') || 'N/A'} />

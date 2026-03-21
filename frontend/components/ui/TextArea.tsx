@@ -7,9 +7,10 @@ type TextAreaProps = {
   placeholder?: string;
   value?: string;
   onChangeText?: (text: string) => void;
+  editable?: boolean;
 };
 
-export function TextArea({ label, placeholder, value, onChangeText }: TextAreaProps) {
+export function TextArea({ label, placeholder, value, onChangeText, editable = true }: TextAreaProps) {
   return (
     <View style={styles.wrapper}>
       <Text style={styles.label}>{label}</Text>
@@ -18,6 +19,7 @@ export function TextArea({ label, placeholder, value, onChangeText }: TextAreaPr
         placeholderTextColor={theme.colors.slate}
         value={value}
         onChangeText={onChangeText}
+        editable={editable}
         style={styles.input}
         multiline
         numberOfLines={4}

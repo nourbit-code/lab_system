@@ -1,6 +1,6 @@
 import { Platform, StyleSheet, Text, View } from 'react-native';
 import { useLocalSearchParams } from 'expo-router';
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo } from 'react';
 
 import { DashboardLayout } from '@/components/layouts/DashboardLayout';
 import { InfoCard } from '@/components/ui/InfoCard';
@@ -13,18 +13,16 @@ import { theme } from '@/constants/theme';
 
 export default function PatientProfile() {
   const params = useLocalSearchParams<{ id?: string }>();
-  const patientId = params.id ?? 'unknown';
-  const [reports, setReports] = useState<any[]>([]);
-
-  useEffect(() => {
-    if (Platform.OS !== 'web') return;
+  const patientId = Array.isArray(params.id) ? params.id[0] : params.id ?? 'unknown';
+  const reports = useMemo(() => {
+    if (Platform.OS !== 'web') return [];
     try {
       const stored = window.localStorage.getItem('radiology_reports_by_patient');
-      if (!stored) return;
+      if (!stored) return [];
       const parsed = JSON.parse(stored) as Record<string, any[]>;
-      setReports(parsed[patientId] ?? []);
+      return parsed[patientId] ?? [];
     } catch {
-      // ignore
+      return [];
     }
   }, [patientId]);
 

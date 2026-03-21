@@ -18,10 +18,17 @@ type StatusFilter = typeof statusOptions[number];
 
 type BadgeStatus = 'samples-waiting' | 'completed' | 'cancelled' | 'in-progress';
 
-function normalizeStatus(status: Order['status']) {
-  if (status === 'Pending Sample Collection' || status === 'Pending') return 'Samples Waiting';
-  if (status === 'Ready for Testing') return 'In Progress';
-  return status;
+function isImagingOrder(order: Order) {
+  return order.tests.some((test) => test.sample === 'Imaging');
+}
+
+function normalizeStatus(order: Order) {
+  if (isImagingOrder(order)) {
+    return order.status === 'Completed' ? 'Completed' : 'In Progress';
+  }
+  if (order.status === 'Pending Sample Collection' || order.status === 'Pending') return 'Samples Waiting';
+  if (order.status === 'Ready for Testing') return 'In Progress';
+  return order.status;
 }
 
 function mapStatusToBadge(status: string): BadgeStatus {
@@ -53,7 +60,7 @@ export default function ReceptionistDashboard() {
       cancelled: 0,
     };
     orders.forEach((order) => {
-      const status = normalizeStatus(order.status);
+      const status = normalizeStatus(order);
       if (status === 'Samples Waiting') counts.samplesWaiting += 1;
       if (status === 'In Progress') counts.inProgress += 1;
       if (status === 'Completed') counts.completed += 1;
@@ -70,7 +77,7 @@ export default function ReceptionistDashboard() {
 
   const filteredOrders = useMemo(() => {
     return orders.filter((order) => {
-      const status = normalizeStatus(order.status);
+      const status = normalizeStatus(order);
       if (statusFilter !== 'All' && status !== statusFilter) return false;
       return true;
     });
@@ -82,7 +89,7 @@ export default function ReceptionistDashboard() {
         `#${order.id}`,
         order.patientName,
         order.tests.map((test) => test.name).join(', '),
-        <StatusBadge status={mapStatusToBadge(normalizeStatus(order.status))} />,
+        <StatusBadge status={mapStatusToBadge(normalizeStatus(order))} />,
         order.date,
       ];
     });

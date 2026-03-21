@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Text } from 'react-native';
+import { Text, View } from 'react-native';
 import { useRouter, type Href } from 'expo-router';
 
 import { DashboardLayout } from '@/components/layouts/DashboardLayout';
@@ -13,15 +13,14 @@ import { FormCard } from '@/components/ui/FormCard';
 import { theme } from '@/constants/theme';
 import { useOrders } from '@/hooks/useOrders';
 
-const statusOptions = ['All', 'Samples Waiting', 'In Progress', 'Completed'] as const;
+const statusOptions = ['All', 'In Progress', 'Completed'] as const;
+const sortOptions = ['Newest', 'Oldest'] as const;
 
 type StatusFilter = typeof statusOptions[number];
+type SortFilter = typeof sortOptions[number];
 
 function normalizeStatus(status: string) {
-  if (status === 'Pending Sample Collection' || status === 'Ready for Testing' || status === 'Pending') {
-    return 'Samples Waiting';
-  }
-  return status;
+  return status === 'Completed' ? 'Completed' : 'In Progress';
 }
 
 function hasImaging(order: { tests: { sample?: string }[] }) {
@@ -35,6 +34,7 @@ export default function RadiologyDashboard() {
   const router = useRouter();
   const { orders } = useOrders();
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('All');
+  const [sortFilter, setSortFilter] = useState<SortFilter>('Newest');
   const [search, setSearch] = useState('');
 
   const imagingOrders = useMemo(
@@ -44,7 +44,7 @@ export default function RadiologyDashboard() {
 
   const filtered = useMemo(() => {
     const query = search.trim().toLowerCase();
-    return imagingOrders.filter((order) => {
+    const list = imagingOrders.filter((order) => {
       const status = normalizeStatus(order.status);
       if (statusFilter !== 'All' && status !== statusFilter) return false;
       if (!query) return true;
@@ -55,12 +55,15 @@ export default function RadiologyDashboard() {
       ].join(' ').toLowerCase();
       return haystack.includes(query);
     });
-  }, [imagingOrders, search, statusFilter]);
+    return [...list].sort((a, b) => {
+      if (sortFilter === 'Oldest') return (a.date ?? '').localeCompare(b.date ?? '');
+      return (b.date ?? '').localeCompare(a.date ?? '');
+    });
+  }, [imagingOrders, search, statusFilter, sortFilter]);
 
   return (
-    <DashboardLayout title="Radiology Uploads">
+    <DashboardLayout title="Uplods history">
       <FormCard>
-        <Text style={styles.sectionTitle}>Upload Queue</Text>
         <FiltersBar>
           <SearchInput placeholder="Search by patient, test, order" value={search} onChangeText={setSearch} />
           <SelectField
@@ -72,30 +75,38 @@ export default function RadiologyDashboard() {
               setStatusFilter(next);
             }}
           />
+          <SelectField
+            label="Sort"
+            value={sortFilter}
+            onPress={() => {
+              const currentIndex = sortOptions.indexOf(sortFilter);
+              const next = sortOptions[(currentIndex + 1) % sortOptions.length];
+              setSortFilter(next);
+            }}
+          />
         </FiltersBar>
       </FormCard>
 
       <DataTable
         title="Imaging Orders"
         columns={['Order', 'Patient', 'Tests', 'Status', 'Action']}
-        columnWidths={[90, 170, 320, 160, 160]}
+        columnWidths={[110, 190, 320, 160, 200]}
         rows={filtered.map((order) => [
-          order.id,
+          `#${order.id}`,
           order.patientName,
           order.tests.map((t) => t.name).join(', '),
-          <StatusBadge
-            status={
-              order.status === 'Completed'
-                ? 'completed'
-                : order.status === 'In Progress' || order.status === 'Ready for Testing'
-                  ? 'in-progress'
-                  : 'samples-waiting'
-            }
-          />,
-          <PrimaryButton
-            label="Open Upload"
-            onPress={() => router.push(`/lab-tech/radiology/${order.id}` as Href)}
-          />,
+          <StatusBadge status={normalizeStatus(order.status) === 'Completed' ? 'completed' : 'in-progress'} />,
+          <View style={styles.actionCell}>
+            <PrimaryButton
+              label="Open"
+              onPress={() => router.push(`/lab-tech/radiology/${order.id}` as Href)}
+            />
+            <PrimaryButton
+              label="EMR"
+              tone="blue"
+              onPress={() => router.push(`/patients/${order.patientId}/emr` as Href)}
+            />
+          </View>,
         ])}
       />
     </DashboardLayout>
@@ -107,5 +118,10 @@ const styles = {
     fontFamily: theme.font.heading,
     fontSize: 16,
     color: theme.colors.ink,
+  },
+  actionCell: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
   },
 };

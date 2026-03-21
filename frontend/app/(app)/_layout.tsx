@@ -13,7 +13,7 @@ const roleHomes = {
 
 const roleAccess: Record<keyof typeof roleHomes, string[]> = {
   receptionist: ['/receptionist', '/patients', '/appointments'],
-  'lab-tech': ['/lab-tech'],
+  'lab-tech': ['/lab-tech', '/patients'],
 };
 
 export default function AppLayout() {

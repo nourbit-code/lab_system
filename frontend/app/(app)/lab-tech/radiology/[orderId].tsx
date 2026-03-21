@@ -62,7 +62,7 @@ function ViewerSlider({
 
 export default function RadiologyUploadDetail() {
   const params = useLocalSearchParams<{ orderId?: string }>();
-  const { orders } = useOrders();
+  const { orders, updateOrderStatus } = useOrders();
   const { patients } = usePatients();
   const [dicomImageUri, setDicomImageUri] = useState<string | null>(null);
   const [dicomMeta, setDicomMeta] = useState<{ rows: number; cols: number } | null>(null);
@@ -141,6 +141,7 @@ export default function RadiologyUploadDetail() {
   const dicomKeyRef = useRef(0);
   const scanIdMapRef = useRef<Record<string, string>>({});
   const scanIdCounterRef = useRef<Record<string, number>>({});
+  const updateStatusRef = useRef<(id: string, status: Order['status']) => void>(() => {});
   const dicomPixelsRef = useRef<Uint16Array | Uint8Array | null>(null);
   const dicomInfoRef = useRef<{ rows: number; cols: number; slope: number; intercept: number; frames: number } | null>(null);
   const isDraggingRef = useRef(false);
@@ -157,11 +158,25 @@ export default function RadiologyUploadDetail() {
   const fullDragStartRef = useRef({ x: 0, y: 0 });
   const fullPanStartRef = useRef({ x: 0, y: 0 });
   const fullDragDistanceRef = useRef(0);
+  const statusSetRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    updateStatusRef.current = updateOrderStatus;
+  }, [updateOrderStatus]);
 
   const order = useMemo(
     () => orders.find((item) => item.id === params.orderId),
     [orders, params.orderId],
   );
+
+  useEffect(() => {
+    if (!order?.id) return;
+    if (order.status === 'Completed') return;
+    if (order.status === 'In Progress') return;
+    if (statusSetRef.current.has(order.id)) return;
+    statusSetRef.current.add(order.id);
+    updateStatusRef.current(order.id, 'In Progress');
+  }, [order?.id, order?.status]);
   const patientRecord = useMemo(
     () => patients.find((patient) => patient.id === order?.patientId),
     [patients, order?.patientId],
@@ -169,6 +184,7 @@ export default function RadiologyUploadDetail() {
   const imagingTests = pickImagingTests(order);
   const patientName = order?.patientName ?? 'Unknown Patient';
   const orderId = order?.id ?? params.orderId ?? 'Unknown';
+  const isCompleted = order?.status === 'Completed';
   const patientId = order?.patientId ?? '—';
   const patientAge = patientRecord?.age ? `${patientRecord.age}` : '—';
   const patientGender = patientRecord?.gender ?? '—';
@@ -489,6 +505,7 @@ export default function RadiologyUploadDetail() {
   };
 
   const handleSubmitReport = () => {
+    if (isCompleted) return;
     const payload = buildReportPayload();
     if (Platform.OS === 'web') {
       const orderKey = 'radiology_reports_by_order';
@@ -503,9 +520,11 @@ export default function RadiologyUploadDetail() {
       upsert(orderKey, orderId);
       upsert(patientKey, patientId);
       setReportSaved(`Report saved for Order ${orderId} and Patient ${patientId}.`);
+      if (order?.id) updateOrderStatus(order.id, 'Completed');
       return;
     }
     setReportSaved('Report saved.');
+    if (order?.id) updateOrderStatus(order.id, 'Completed');
   };
 
   const getScanIdForFingerprint = (fingerprint: string, orderKey: string) => {
@@ -1237,7 +1256,11 @@ export default function RadiologyUploadDetail() {
           </View>
         ) : null}
         <View style={styles.viewerControls}>
-          <Pressable style={styles.viewerUploadButton} onPress={handleUpload}>
+          <Pressable
+            style={[styles.viewerUploadButton, isCompleted && styles.viewerUploadDisabled]}
+            onPress={handleUpload}
+            disabled={isCompleted}
+          >
             <Ionicons name="cloud-upload-outline" size={16} color="#1F2937" />
             <Text style={styles.viewerUploadText}>Upload Scan</Text>
           </Pressable>
@@ -1495,16 +1518,23 @@ export default function RadiologyUploadDetail() {
           </Text>
         ) : null}
         <FileUpload label="Upload Report" hint="PDF" />
-        <TextArea label="Notes" placeholder="Add notes" value={notes} onChangeText={setNotes} />
+        <TextArea label="Notes" placeholder="Add notes" value={notes} onChangeText={setNotes} editable={!isCompleted} />
         <View style={styles.actions}>
           {reportSaved ? <Text style={styles.reportSavedText}>{reportSaved}</Text> : null}
-          <PrimaryButton label="Submit" onPress={handleSubmitReport} />
+          <PrimaryButton label={isCompleted ? 'Completed' : 'Submit'} onPress={handleSubmitReport} disabled={isCompleted} />
         </View>
         </FormCard>
 
         <View style={styles.rightColumn}>
           <FormCard style={styles.patientCard}>
-            <Text style={styles.sectionTitle}>Patient Details</Text>
+            <View style={styles.sectionTitleRow}>
+              <Text style={styles.sectionTitle}>Patient Details</Text>
+              {(severity === 'Severe' || severity === 'Critical') ? (
+                <View style={styles.severityBadge}>
+                  <Text style={styles.severityBadgeText}>{severity}</Text>
+                </View>
+              ) : null}
+            </View>
             <View style={styles.infoGridTwoCol}>
               <View style={styles.infoBlockHalf}>
                 <Text style={styles.infoLabel}>Order ID</Text>
@@ -1542,42 +1572,48 @@ export default function RadiologyUploadDetail() {
                 <SelectField
                   label="Modality"
                   value={modality}
-                  onPress={() => openSelect('modality', 'Modality', modalityOptions)}
+                  onPress={isCompleted ? undefined : () => openSelect('modality', 'Modality', modalityOptions)}
                 />
               </View>
               <View style={styles.infoBlockHalf}>
                 <SelectField
                   label="Body Part"
                   value={bodyPart}
-                  onPress={() => openSelect('bodyPart', 'Body Part', bodyPartOptions)}
+                  onPress={isCompleted ? undefined : () => openSelect('bodyPart', 'Body Part', bodyPartOptions)}
                 />
               </View>
               <View style={styles.infoBlockHalf}>
                 <SelectField
                   label="Laterality"
                   value={laterality}
-                  onPress={() => openSelect('laterality', 'Laterality', lateralityOptions)}
+                  onPress={isCompleted ? undefined : () => openSelect('laterality', 'Laterality', lateralityOptions)}
                 />
               </View>
               <View style={styles.infoBlockHalf}>
                 <SelectField
                   label="Severity"
                   value={severity}
-                  onPress={() => openSelect('severity', 'Severity', severityOptions)}
+                  onPress={isCompleted ? undefined : () => openSelect('severity', 'Severity', severityOptions)}
                 />
               </View>
               <View style={styles.infoBlockFull}>
                 <SelectField
                   label="Follow-up"
                   value={followUp}
-                  onPress={() => openSelect('followUp', 'Follow-up', followUpOptions)}
+                  onPress={isCompleted ? undefined : () => openSelect('followUp', 'Follow-up', followUpOptions)}
                 />
               </View>
               <View style={styles.infoBlockFull}>
-                <TextArea label="Findings" placeholder="Describe findings..." value={findings} onChangeText={setFindings} />
+                <TextArea label="Findings" placeholder="Describe findings..." value={findings} onChangeText={setFindings} editable={!isCompleted} />
               </View>
               <View style={styles.infoBlockHalf}>
-                <TextInputField label="Radiologist/Tech Name" placeholder="Enter name" value={techName} onChangeText={setTechName} />
+                <TextInputField
+                  label="Radiologist/Tech Name"
+                  placeholder="Enter name"
+                  value={techName}
+                  onChangeText={setTechName}
+                  editable={!isCompleted}
+                />
               </View>
               <View style={styles.infoBlockHalf}>
                 <Text style={styles.infoLabel}>Date/Time</Text>
@@ -1954,6 +1990,9 @@ const styles = StyleSheet.create({
     backgroundColor: '#FFFFFF',
     alignSelf: 'flex-start',
   },
+  viewerUploadDisabled: {
+    opacity: 0.5,
+  },
   viewerUploadText: {
     fontFamily: theme.font.body,
     fontSize: 12,
@@ -2051,6 +2090,27 @@ const styles = StyleSheet.create({
     fontFamily: theme.font.heading,
     fontSize: 16,
     color: theme.colors.ink,
+  },
+  sectionTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: theme.spacing.sm,
+  },
+  severityBadge: {
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 999,
+    backgroundColor: '#FEE2E2',
+    borderWidth: 1,
+    borderColor: '#FCA5A5',
+  },
+  severityBadgeText: {
+    fontFamily: theme.font.body,
+    fontSize: 11,
+    color: '#B91C1C',
+    textTransform: 'uppercase',
+    letterSpacing: 0.6,
   },
   infoGrid: {
     marginTop: theme.spacing.md,

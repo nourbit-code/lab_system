@@ -16,11 +16,18 @@ const statusOptions = ['All', 'Samples Waiting', 'In Progress', 'Completed'] as 
 
 type StatusFilter = typeof statusOptions[number];
 
-function normalizeStatus(status: string) {
-  if (status === 'Pending Sample Collection' || status === 'Ready for Testing' || status === 'Pending') {
+function isImagingOrder(order: { tests: { sample?: string }[] }) {
+  return order.tests.some((test) => test.sample === 'Imaging');
+}
+
+function normalizeStatus(order: { status: string; tests: { sample?: string }[] }) {
+  if (isImagingOrder(order)) {
+    return order.status === 'Completed' ? 'Completed' : 'In Progress';
+  }
+  if (order.status === 'Pending Sample Collection' || order.status === 'Ready for Testing' || order.status === 'Pending') {
     return 'Samples Waiting';
   }
-  return status;
+  return order.status;
 }
 
 export default function ResultsDashboard() {
@@ -33,7 +40,7 @@ export default function ResultsDashboard() {
     const query = search.trim().toLowerCase();
     return orders.filter((order) => {
       if (order.status === 'Cancelled') return false;
-      const status = normalizeStatus(order.status);
+      const status = normalizeStatus(order);
       if (statusFilter !== 'All' && status !== statusFilter) return false;
       if (!query) return true;
       const haystack = [
@@ -71,15 +78,7 @@ export default function ResultsDashboard() {
           order.id,
           order.patientName,
           order.tests.map((t) => t.name).join(', '),
-          <StatusBadge
-            status={
-              order.status === 'Completed'
-                ? 'completed'
-                : order.status === 'In Progress' || order.status === 'Ready for Testing'
-                  ? 'in-progress'
-                  : 'samples-waiting'
-            }
-          />,
+          <StatusBadge status={normalizeStatus(order) === 'Completed' ? 'completed' : 'in-progress'} />,
           <Pressable
             onPress={() =>
               router.push({

@@ -17,6 +17,11 @@ export function SearchInput({ placeholder, value, onChangeText, enableVoice }: S
   const pulse = useRef(new Animated.Value(0)).current;
   const audioCtxRef = useRef<AudioContext | null>(null);
   const recognitionRef = useRef<any>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const stopTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastTranscriptRef = useRef('');
+  const voiceLangsRef = useRef<string[]>([]);
+  const voiceLangIndexRef = useRef(0);
 
   const playBeep = (frequency: number, duration = 0.12) => {
     if (Platform.OS !== 'web') return;
@@ -57,8 +62,98 @@ export function SearchInput({ placeholder, value, onChangeText, enableVoice }: S
     return () => loop.stop();
   }, [isListening, pulse]);
 
-  const handleVoice = () => {
+  const startVoiceRecognition = (SpeechRecognitionCtor: any, lang: string) => {
+    const recognition = new SpeechRecognitionCtor();
+    recognitionRef.current = recognition;
+    recognition.lang = lang;
+    recognition.interimResults = true;
+    recognition.maxAlternatives = 1;
+    recognition.continuous = true;
+    const scheduleAutoStop = () => {
+      if (stopTimeoutRef.current) clearTimeout(stopTimeoutRef.current);
+      stopTimeoutRef.current = setTimeout(() => {
+        recognitionRef.current?.stop?.();
+      }, 9000);
+    };
+    recognition.onstart = () => {
+      setVoiceError('');
+      setIsListening(true);
+      playBeep(880);
+      scheduleAutoStop();
+    };
+    recognition.onend = () => {
+      if (stopTimeoutRef.current) {
+        clearTimeout(stopTimeoutRef.current);
+        stopTimeoutRef.current = null;
+      }
+      streamRef.current?.getTracks().forEach((track) => track.stop());
+      streamRef.current = null;
+      setIsListening(false);
+      playBeep(440);
+      recognitionRef.current = null;
+      if (!lastTranscriptRef.current) {
+        setVoiceError('No speech detected. Tap mic and speak right away.');
+      }
+    };
+    recognition.onerror = (event: any) => {
+      const error = event?.error;
+      if (error === 'no-speech' && voiceLangIndexRef.current < voiceLangsRef.current.length - 1) {
+        voiceLangIndexRef.current += 1;
+        const nextLang = voiceLangsRef.current[voiceLangIndexRef.current];
+        setVoiceError(`Retrying with ${nextLang}...`);
+        try {
+          recognition.stop();
+        } catch {
+          // ignore
+        }
+        setTimeout(() => startVoiceRecognition(SpeechRecognitionCtor, nextLang), 120);
+        return;
+      }
+      if (stopTimeoutRef.current) {
+        clearTimeout(stopTimeoutRef.current);
+        stopTimeoutRef.current = null;
+      }
+      streamRef.current?.getTracks().forEach((track) => track.stop());
+      streamRef.current = null;
+      setIsListening(false);
+      recognitionRef.current = null;
+      if (error === 'not-allowed') {
+        setVoiceError('Microphone permission blocked. Please allow mic access.');
+      } else if (error === 'audio-capture') {
+        setVoiceError('No microphone found.');
+      } else if (error === 'invalid-state') {
+        setVoiceError('Microphone is busy. Wait a second and try again.');
+      } else if (error) {
+        setVoiceError(`Voice search error: ${error}.`);
+      } else {
+        setVoiceError('Voice search failed. Try again.');
+      }
+    };
+    recognition.onresult = (event: any) => {
+      const lastIndex = event?.results?.length ? event.results.length - 1 : 0;
+      const transcript = event?.results?.[lastIndex]?.[0]?.transcript?.trim?.() ?? '';
+      if (transcript) {
+        lastTranscriptRef.current = transcript;
+        setVoiceError('');
+        onChangeText?.(transcript);
+        scheduleAutoStop();
+      }
+    };
+    try {
+      recognition.start();
+    } catch {
+      setIsListening(false);
+      recognitionRef.current = null;
+      setVoiceError('Could not start microphone. Please try again.');
+    }
+  };
+
+  const handleVoice = async () => {
     if (Platform.OS !== 'web') return;
+    if (!window.isSecureContext) {
+      setVoiceError('Voice search needs https or localhost.');
+      return;
+    }
     if (isListening) {
       recognitionRef.current?.stop?.();
       return;
@@ -69,29 +164,24 @@ export function SearchInput({ placeholder, value, onChangeText, enableVoice }: S
       setVoiceError('Voice search not supported in this browser.');
       return;
     }
-    const recognition = new SpeechRecognition();
-    recognitionRef.current = recognition;
-    recognition.lang = 'en-US';
-    recognition.interimResults = false;
-    recognition.maxAlternatives = 1;
-    recognition.onstart = () => {
-      setVoiceError('');
-      setIsListening(true);
-      playBeep(880);
-    };
-    recognition.onend = () => {
-      setIsListening(false);
-      playBeep(440);
-    };
-    recognition.onerror = () => {
-      setIsListening(false);
-      setVoiceError('Voice search failed. Try again.');
-    };
-    recognition.onresult = (event: any) => {
-      const transcript = event?.results?.[0]?.[0]?.transcript ?? '';
-      if (transcript) onChangeText?.(transcript);
-    };
-    recognition.start();
+    try {
+      streamRef.current?.getTracks().forEach((track) => track.stop());
+      streamRef.current = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+      });
+    } catch {
+      setVoiceError('Cannot access microphone. Check browser mic permission and selected input device.');
+      return;
+    }
+    lastTranscriptRef.current = '';
+    const langs = Array.from(new Set([navigator.language || 'en-US', 'ar-EG', 'en-US']));
+    voiceLangsRef.current = langs;
+    voiceLangIndexRef.current = 0;
+    startVoiceRecognition(SpeechRecognition, langs[0]);
   };
 
   return (

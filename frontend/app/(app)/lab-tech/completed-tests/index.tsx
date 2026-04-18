@@ -14,21 +14,35 @@ import { StatCard } from '@/components/ui/StatCard';
 import { theme } from '@/constants/theme';
 import { useOrders } from '@/hooks/useOrders';
 
+function isImagingOrder(order: { tests: { sample?: string }[] }) {
+  return order.tests.some((test) => test.sample === 'Imaging');
+}
+
 export default function CompletedTests() {
   const router = useRouter();
   const { orders } = useOrders();
   const [search, setSearch] = useState('');
   const [dateFilter, setDateFilter] = useState<'All' | 'Today' | 'This Week'>('All');
 
-  const completed = useMemo(() => orders.filter((order) => order.status === 'Completed'), [orders]);
-  const todayIso = useMemo(() => new Date().toISOString().slice(0, 10), []);
+  const completed = useMemo(
+    () => orders.filter((order) => order.status === 'Completed' && !isImagingOrder(order)),
+    [orders],
+  );
+  const todayIso = useMemo(() => {
+    const now = new Date();
+    const year = now.getFullYear();
+    const month = String(now.getMonth() + 1).padStart(2, '0');
+    const day = String(now.getDate()).padStart(2, '0');
+    return `${year}-${month}-${day}`;
+  }, []);
 
   const filtered = useMemo(() => {
     const query = search.trim().toLowerCase();
     return completed.filter((order) => {
-      if (dateFilter === 'Today' && order.date !== todayIso) return false;
+      const effectiveDate = order.completedAt ?? order.date;
+      if (dateFilter === 'Today' && effectiveDate !== todayIso) return false;
       if (dateFilter === 'This Week') {
-        const date = new Date(`${order.date}T00:00:00`);
+        const date = new Date(`${effectiveDate}T00:00:00`);
         const now = new Date();
         const diff = now.getTime() - date.getTime();
         if (diff < 0 || diff > 7 * 24 * 60 * 60 * 1000) return false;
@@ -44,7 +58,7 @@ export default function CompletedTests() {
   }, [completed, dateFilter, search, todayIso]);
 
   const completedToday = useMemo(
-    () => completed.filter((order) => order.date === todayIso).length,
+    () => completed.filter((order) => (order.completedAt ?? order.date) === todayIso).length,
     [completed, todayIso],
   );
 
@@ -71,19 +85,20 @@ export default function CompletedTests() {
       </FormCard>
 
       <DataTable
-        columns={['Order', 'Patient', 'Tests', 'Completed', 'Status', 'Action']}
-        columnWidths={[90, 170, 320, 120, 120, 150]}
+        columns={['Order', 'Patient', 'Tests', 'Priority', 'Completed', 'Status', 'Action']}
+        columnWidths={[90, 170, 300, 110, 120, 120, 150]}
         rows={filtered.map((order) => [
           order.id,
           order.patientName,
           order.tests.map((test) => test.name).join(', '),
-          order.date,
+          order.priority ?? 'Routine',
+          order.completedAt ?? order.date,
           <StatusBadge status="completed" />,
           <PrimaryButton
             label="Open Result"
             onPress={() =>
               router.push({
-                pathname: '/lab-tech/results-entry',
+                pathname: `/lab-tech/results-multi/${order.id}`,
                 params: { orderId: order.id, patient: order.patientName, testId: order.tests[0]?.id },
               } as Href)
             }

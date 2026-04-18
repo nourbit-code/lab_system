@@ -17,15 +17,13 @@ class ScanType(models.Model):
 
 class ScanOrder(models.Model):
     class Status(models.TextChoices):
-        ORDERED = "ordered", "Ordered"
-        SCHEDULED = "scheduled", "Scheduled"
         IN_PROGRESS = "in_progress", "In Progress"
         COMPLETED = "completed", "Completed"
         CANCELLED = "cancelled", "Cancelled"
 
     appointment = models.ForeignKey("appointments.Appointment", on_delete=models.CASCADE, related_name="scan_orders")
     scan_type = models.ForeignKey(ScanType, on_delete=models.PROTECT, related_name="orders")
-    status = models.CharField(max_length=20, choices=Status.choices, default=Status.ORDERED)
+    status = models.CharField(max_length=20, choices=Status.choices, default=Status.IN_PROGRESS)
     price = models.DecimalField(max_digits=10, decimal_places=2, default=0)
     performed_at = models.DateTimeField(blank=True, null=True)
     created_at = models.DateTimeField(auto_now_add=True)

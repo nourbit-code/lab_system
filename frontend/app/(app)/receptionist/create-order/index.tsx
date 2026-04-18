@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { View, StyleSheet, Text, Pressable, Image, TextInput, Modal, ScrollView } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import bwipjs from 'bwip-js';
@@ -11,7 +11,6 @@ import { SelectField } from '@/components/ui/SelectField';
 import { PrimaryButton } from '@/components/ui/PrimaryButton';
 import { DataTable } from '@/components/ui/DataTable';
 import { SummaryCard } from '@/components/ui/SummaryCard';
-import { FileUpload } from '@/components/ui/FileUpload';
 import { theme } from '@/constants/theme';
 import { usePatients, type MedicalSummary } from '@/hooks/usePatients';
 import { useOrders } from '@/hooks/useOrders';
@@ -41,7 +40,6 @@ const medicalFieldMeta: MedicalFieldMeta[] = [
   { key: 'allergies', label: 'Allergies', placeholder: 'Penicillin' },
   { key: 'chronicConditions', label: 'Chronic Conditions', placeholder: 'Diabetes' },
   { key: 'currentMedications', label: 'Current Medications', placeholder: 'Metformin' },
-  { key: 'previousAbnormalTests', label: 'Previous Abnormal Tests', placeholder: 'High HbA1c' },
   { key: 'previousSurgeries', label: 'Previous Surgeries', placeholder: 'Appendectomy' },
 ];
 
@@ -49,7 +47,6 @@ const initialFieldOptions: Record<MedicalFieldKey, string[]> = {
   allergies: ['Penicillin', 'Latex', 'Peanuts', 'Seafood', 'Dust', 'Pollen'],
   chronicConditions: ['Diabetes', 'Hypertension', 'Asthma', 'Thyroid Disorder'],
   currentMedications: ['Metformin', 'Amlodipine', 'Atorvastatin', 'Levothyroxine'],
-  previousAbnormalTests: ['High HbA1c', 'Elevated LDL', 'Low Vitamin D'],
   previousSurgeries: ['Appendectomy', 'C-section', 'Gallbladder Removal'],
 };
 
@@ -284,7 +281,6 @@ export default function CreateOrder() {
     allergies: [],
     chronicConditions: [],
     currentMedications: [],
-    previousAbnormalTests: [],
     previousSurgeries: [],
   });
   const [optionsByField, setOptionsByField] = useState<Record<MedicalFieldKey, string[]>>(initialFieldOptions);
@@ -294,7 +290,6 @@ export default function CreateOrder() {
       allergies: [],
       chronicConditions: [],
       currentMedications: [],
-      previousAbnormalTests: [],
       previousSurgeries: [],
     });
   }, [patient?.id]);
@@ -328,6 +323,18 @@ export default function CreateOrder() {
   const [showFilterPicker, setShowFilterPicker] = useState(false);
   const [selectedCategory, setSelectedCategory] = useState<string>('All');
   const [selectedSample, setSelectedSample] = useState<string>('All');
+  const [requestSent, setRequestSent] = useState(false);
+  const [showSentNotification, setShowSentNotification] = useState(false);
+  const [priority, setPriority] = useState<'Routine' | 'Urgent' | 'STAT'>('Routine');
+  const redirectTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (redirectTimeoutRef.current) {
+        clearTimeout(redirectTimeoutRef.current);
+      }
+    };
+  }, []);
 
   const insuranceProvider = patient?.insuranceProvider ?? '';
   const discountPercent = useMemo(
@@ -376,14 +383,18 @@ export default function CreateOrder() {
   };
 
   const handleSendToQueue = () => {
+    if (requestSent) return;
     if (!patient || selectedTests.length === 0) return;
+    const hasImaging = selectedTests.some((test) => test.sample === 'Imaging');
+    const initialStatus = hasImaging ? 'In Progress' : 'Waiting for Sample';
     addOrder({
       id: orderId,
       invoiceId,
       patientId: patient.id,
       patientName: patient.name,
       date: today,
-      status: 'Pending',
+      status: initialStatus,
+      priority,
       tests: selectedTests.map((t) => ({ id: t.id, name: t.name, price: t.price, sample: t.sample })),
       subtotal,
       discount: discountValue,
@@ -395,22 +406,23 @@ export default function CreateOrder() {
       discountPercent: discountPercent || undefined,
       notes: notes || undefined,
     });
-    router.push('/receptionist/orders');
+    setRequestSent(true);
+    setShowSentNotification(true);
+    if (redirectTimeoutRef.current) {
+      clearTimeout(redirectTimeoutRef.current);
+    }
+    redirectTimeoutRef.current = setTimeout(() => {
+      router.replace(`/patients/${patient.id}`);
+    }, 1200);
   };
 
   const handlePrintInvoice = async () => {
-    const logoUri = Asset.fromModule(appLogo).uri;
-    const logoDataUrl = await loadImageDataUrl(logoUri);
-    const barcodeDataUrl = generateBarcodeData(invoiceId);
-
     const invoiceHtml = `
       <html>
         <head>
           <title>Invoice ${invoiceId}</title>
           <style>
             body { font-family: Arial, sans-serif; padding: 24px; color: #0F172A; }
-            .header { display: flex; justify-content: space-between; align-items: center; }
-            .logo { height: 48px; }
             h1 { font-size: 18px; margin: 0; }
             .muted { color: #64748B; font-size: 12px; }
             .section { margin-top: 16px; }
@@ -419,20 +431,13 @@ export default function CreateOrder() {
             .summary { margin-top: 16px; }
             .summary-row { display: flex; justify-content: space-between; font-size: 12px; margin-top: 6px; }
             .total { font-weight: bold; }
-            .barcode { margin-top: 16px; }
-            .notes { margin-top: 12px; font-size: 12px; }
           </style>
         </head>
         <body>
-          <div class="header">
-            <div>
-              <h1>Invoice ${invoiceId}</h1>
-              <div class="muted">Order #${orderId}</div>
-              <div class="muted">Date: ${today}</div>
-              <div class="muted">Patient: ${patient?.name ?? 'Patient'}</div>
-            </div>
-            ${logoDataUrl ? `<img class="logo" src="${logoDataUrl}" />` : ''}
-          </div>
+          <h1>Invoice ${invoiceId}</h1>
+          <div class="muted">Order #${orderId}</div>
+          <div class="muted">Date: ${today}</div>
+          <div class="muted">Patient: ${patient?.name ?? 'Patient'}</div>
 
           <div class="section">
             <table>
@@ -461,15 +466,6 @@ export default function CreateOrder() {
             <div class="summary-row total"><span>Total</span><span>${total} EGP</span></div>
             <div class="summary-row"><span>Payment Method</span><span>${paymentMethod}</span></div>
           </div>
-
-          ${notes ? `<div class="notes"><strong>Notes:</strong> ${notes}</div>` : ''}
-
-          ${barcodeDataUrl ? `
-            <div class="barcode">
-              <div class="muted">Invoice Barcode</div>
-              <img src="${barcodeDataUrl}" style="width: 220px;" />
-            </div>
-          ` : ''}
         </body>
       </html>
     `;
@@ -514,24 +510,6 @@ export default function CreateOrder() {
           ))}
         </View>
       </FormCard>
-      <FormCard>
-        <Text style={styles.sectionTitle}>Attach Files</Text>
-        <View style={styles.attachGrid}>
-          <View style={styles.attachItem}>
-            <FileUpload label="Doctor Request" hint="PDF, JPG, PNG" />
-          </View>
-          <View style={styles.attachItem}>
-            <FileUpload label="Previous Lab Result" hint="PDF, JPG, PNG" />
-          </View>
-          <View style={styles.attachItem}>
-            <FileUpload label="Medical Image" hint="JPG, PNG, DICOM" />
-          </View>
-          <View style={styles.attachItem}>
-            <FileUpload label="Other" hint="PDF, JPG, PNG" />
-          </View>
-        </View>
-      </FormCard>
-
       <FormCard>
         <Text style={styles.sectionTitle}>Test Catalog</Text>
         <View style={styles.searchRow}>
@@ -646,6 +624,25 @@ export default function CreateOrder() {
       </FormCard>
 
       <FormCard>
+        <View style={styles.priorityHeader}>
+          <Text style={styles.sectionTitle}>Priority</Text>
+          <View style={styles.priorityRow}>
+            {(['Routine', 'Urgent', 'STAT'] as const).map((level) => (
+              <Pressable
+                key={level}
+                style={[styles.priorityChip, priority === level && styles.priorityChipActive]}
+                onPress={() => setPriority(level)}
+              >
+                <Text style={[styles.priorityChipText, priority === level && styles.priorityChipTextActive]}>
+                  {level}
+                </Text>
+              </Pressable>
+            ))}
+          </View>
+        </View>
+      </FormCard>
+
+      <FormCard>
         <Text style={styles.sectionTitle}>Pricing & Payment</Text>
         <View style={styles.fieldGrid}>
           <TextInputField
@@ -746,7 +743,19 @@ export default function CreateOrder() {
       </FormCard>
 
       <View style={styles.actions}>
-        <PrimaryButton label="Send request to the Lab" onPress={handleSendToQueue} />
+        <View style={styles.requestSentRow}>
+          <PrimaryButton
+            label={requestSent ? 'Request Sent' : 'Send request to the Lab'}
+            onPress={handleSendToQueue}
+            disabled={requestSent}
+          />
+          {showSentNotification ? (
+            <View style={styles.requestSentBanner}>
+              <Text style={styles.requestSentIcon}>OK</Text>
+              <Text style={styles.requestSentText}>Request sent successfully. Redirecting to patient visit history...</Text>
+            </View>
+          ) : null}
+        </View>
       </View>
     </DashboardLayout>
   );
@@ -766,7 +775,7 @@ const styles = StyleSheet.create({
     marginBottom: theme.spacing.md,
   },
   fieldGrid: {
-    gap: theme.spacing.md,
+    gap: theme.spacing.lg,
   },
   searchRow: {
     flexDirection: 'row',
@@ -991,6 +1000,67 @@ const styles = StyleSheet.create({
     fontSize: 12,
     color: theme.colors.ink,
   },
+  requestSentText: {
+    fontFamily: theme.font.heading,
+    fontSize: 14,
+    color: '#065F46',
+  },
+  requestSentBanner: {
+    backgroundColor: '#ECFDF5',
+    borderRadius: theme.radius.md,
+    paddingVertical: 10,
+    paddingHorizontal: theme.spacing.md,
+    borderWidth: 1,
+    borderColor: '#6EE7B7',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: theme.spacing.sm,
+  },
+  requestSentRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: theme.spacing.sm,
+    flexWrap: 'wrap',
+  },
+  requestSentIcon: {
+    fontFamily: theme.font.heading,
+    fontSize: 12,
+    color: '#047857',
+  },
+  priorityRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: theme.spacing.sm,
+  },
+  priorityHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'flex-start',
+    flexWrap: 'wrap',
+    gap: theme.spacing.md,
+  },
+  priorityChip: {
+    paddingHorizontal: theme.spacing.md,
+    paddingVertical: 8,
+    borderRadius: 999,
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+    backgroundColor: theme.colors.card,
+  },
+  priorityChipActive: {
+    backgroundColor: theme.colors.accentSoft,
+    borderColor: '#99F6E4',
+  },
+  priorityChipText: {
+    fontFamily: theme.font.body,
+    fontSize: 12,
+    color: theme.colors.slate,
+    textTransform: 'uppercase',
+    letterSpacing: 1,
+  },
+  priorityChipTextActive: {
+    color: theme.colors.ink,
+  },
   filterApply: {
     backgroundColor: theme.colors.accent,
     paddingHorizontal: theme.spacing.md,
@@ -1199,3 +1269,4 @@ const styles = StyleSheet.create({
     marginTop: theme.spacing.md,
   },
 });
+

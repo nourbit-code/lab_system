@@ -8,7 +8,6 @@ import { PrimaryButton } from '@/components/ui/PrimaryButton';
 import { SelectField } from '@/components/ui/SelectField';
 import { ConfirmModal } from '@/components/ui/ConfirmModal';
 import { TextInputField } from '@/components/ui/TextInputField';
-import { FileUpload } from '@/components/ui/FileUpload';
 import { theme } from '@/constants/theme';
 import { useOrders, Order } from '@/hooks/useOrders';
 import { useInventory } from '@/hooks/useInventory';
@@ -80,6 +79,24 @@ const flagMap: Record<Flag, FlagStyle> = {
   Critical: { label: 'Critical', color: '#B91C1C', background: '#FEE2E2' },
 };
 
+type SpecimenDetails = {
+  specimenType?: string;
+  collectedAt?: string;
+  fastingHours?: string;
+  tubeColor?: string;
+  volume?: string;
+  tubes?: string;
+  barcodeId?: string;
+  collectionSite?: string;
+  collectionMethod?: string;
+  condition?: string;
+  conditionNotes?: string;
+  labSection?: string;
+  storageTemp?: string;
+};
+
+const SPECIMEN_STORAGE_KEY = 'lab_specimen_by_order';
+
 function flagValue(value: number | null, row: TemplateRow): Flag {
   if (value === null || Number.isNaN(value)) return 'Normal';
   if (row.criticalLow !== undefined && value <= row.criticalLow) return 'Critical';
@@ -110,6 +127,7 @@ export default function ResultsEntry() {
   const [notes, setNotes] = useState('');
   const [qcPassed, setQcPassed] = useState(true);
   const [verified, setVerified] = useState(true);
+  const [specimenDetails, setSpecimenDetails] = useState<SpecimenDetails | null>(null);
 
   useEffect(() => {
     if (Platform.OS !== 'web') return;
@@ -127,6 +145,20 @@ export default function ResultsEntry() {
     }
   }, [params.orderId, templateId]);
 
+  useEffect(() => {
+    if (Platform.OS !== 'web') return;
+    if (!params.orderId) return;
+    try {
+      const stored = window.localStorage.getItem(SPECIMEN_STORAGE_KEY);
+      if (!stored) return;
+      const parsed = JSON.parse(stored) as Record<string, SpecimenDetails>;
+      const details = parsed[params.orderId];
+      if (details) setSpecimenDetails(details);
+    } catch {
+      // ignore invalid cache
+    }
+  }, [params.orderId]);
+
   const handleTemplateChange = (nextId: TemplateId) => {
     setTemplateId(nextId);
     const nextTemplate = templates.find((t) => t.id === nextId)!;
@@ -143,26 +175,6 @@ export default function ResultsEntry() {
   });
   const hasCritical = flags.some((flag) => flag === 'Critical');
 
-  const history = useMemo(() => {
-    return rows.slice(0, 3).map((row) => {
-      const range = row.max - row.min || 1;
-      const mid = row.min + range * 0.5;
-      const last = row.value.trim() === '' ? mid : Number(row.value);
-      const values = [
-        mid - range * 0.2,
-        mid - range * 0.1,
-        mid + range * 0.1,
-        last,
-      ].map((value) => Math.max(row.min * 0.5, value));
-      return {
-        parameter: row.parameter,
-        unit: row.unit,
-        min: row.min,
-        max: row.max,
-        values,
-      };
-    });
-  }, [rows]);
 
   const persist = () => {
     if (Platform.OS !== 'web') return;
@@ -183,8 +195,17 @@ export default function ResultsEntry() {
     setShowCriticalConfirm(false);
   };
 
+  const hasSpecimenData = Boolean(
+    specimenDetails?.specimenType
+    || specimenDetails?.tubeColor
+    || specimenDetails?.volume
+    || specimenDetails?.collectionSite
+    || specimenDetails?.collectionMethod
+  );
+
   const handleMarkCompleted = () => {
     if (!params.orderId) return;
+    if (!hasSpecimenData) return;
     if (templateId === 'cbc') {
       consumeItems([{ id: 'INV01', quantity: 1 }, { id: 'INV02', quantity: 1 }, { id: 'INV03', quantity: 1 }]);
     }
@@ -203,54 +224,116 @@ export default function ResultsEntry() {
 
   const orderId = params.orderId ?? activeOrder?.id ?? '1023';
   const sampleId = `SMP-${orderId}`;
+  const barcodeId = specimenDetails?.barcodeId ?? `${orderId}-BLD`;
   const patientName = params.patient ?? activeOrder?.patientName ?? 'Ahmed Hassan';
   const patientId = activeOrder?.patientId ?? 'P-2041';
   const testName = template.name;
-  const collectedAt = new Date().toLocaleString();
+  const collectedAt = specimenDetails?.collectedAt ?? new Date().toLocaleString();
 
   return (
     <DashboardLayout title="Perform Test / Result Entry">
-      <FormCard>
-        <Text style={styles.sectionTitle}>Test Order Information</Text>
-        <View style={styles.infoGrid}>
-          <View style={styles.infoBlock}>
-            <Text style={styles.infoLabel}>Order ID</Text>
-            <Text style={styles.infoValue}>{`LAB-${orderId}`}</Text>
+      <View style={styles.splitRow}>
+        <FormCard style={styles.splitCard}>
+          <Text style={styles.sectionTitle}>Test Order Information</Text>
+          <View style={styles.infoGridThree}>
+            <View style={styles.infoBlockThird}>
+              <Text style={styles.infoLabel}>Order ID</Text>
+              <Text style={styles.infoValue}>{`LAB-${orderId}`}</Text>
+            </View>
+            <View style={styles.infoBlockThird}>
+              <Text style={styles.infoLabel}>Sample ID</Text>
+              <Text style={styles.infoValue}>{sampleId}</Text>
+            </View>
+            <View style={styles.infoBlockThird}>
+              <Text style={styles.infoLabel}>Patient</Text>
+              <Text style={styles.infoValue}>{patientName}</Text>
+            </View>
+            <View style={styles.infoBlockThird}>
+              <Text style={styles.infoLabel}>Patient ID</Text>
+              <Text style={styles.infoValue}>{patientId}</Text>
+            </View>
+            <View style={styles.infoBlockThird}>
+              <Text style={styles.infoLabel}>Age/Gender</Text>
+              <Text style={styles.infoValue}>34 / Male</Text>
+            </View>
+            <View style={styles.infoBlockThird}>
+              <Text style={styles.infoLabel}>Test</Text>
+              <Text style={styles.infoValue}>{testName}</Text>
+            </View>
+            <View style={styles.infoBlockThird}>
+              <Text style={styles.infoLabel}>Collected</Text>
+              <Text style={styles.infoValue}>{collectedAt}</Text>
+            </View>
+            <View style={styles.infoBlockThird}>
+              <Text style={styles.infoLabel}>Order Date</Text>
+              <Text style={styles.infoValue}>{activeOrder?.date ?? '—'}</Text>
+            </View>
+            <View style={styles.infoBlockThird}>
+              <Text style={styles.infoLabel}>Status</Text>
+              <Text style={styles.infoValue}>{activeOrder?.status ?? '—'}</Text>
+            </View>
           </View>
-          <View style={styles.infoBlock}>
-            <Text style={styles.infoLabel}>Sample ID</Text>
-            <Text style={styles.infoValue}>{sampleId}</Text>
+        </FormCard>
+
+        <FormCard style={styles.splitCard}>
+          <Text style={styles.sectionTitle}>Specimen Details</Text>
+          <View style={styles.infoGridThree}>
+            <View style={styles.infoBlockThird}>
+              <Text style={styles.infoLabel}>Type</Text>
+              <Text style={styles.infoValue}>{specimenDetails?.specimenType ?? '—'}</Text>
+            </View>
+            <View style={styles.infoBlockThird}>
+              <Text style={styles.infoLabel}>Tube</Text>
+              <Text style={styles.infoValue}>{specimenDetails?.tubeColor ?? '—'}</Text>
+            </View>
+            <View style={styles.infoBlockThird}>
+              <Text style={styles.infoLabel}>Volume</Text>
+              <Text style={styles.infoValue}>
+                {specimenDetails?.volume ? `${specimenDetails.volume} ml` : '—'}
+              </Text>
+            </View>
+            <View style={styles.infoBlockThird}>
+              <Text style={styles.infoLabel}>Fasting</Text>
+              <Text style={styles.infoValue}>
+                {specimenDetails?.fastingHours ? `${specimenDetails.fastingHours} hours` : '—'}
+              </Text>
+            </View>
+            <View style={styles.infoBlockThird}>
+              <Text style={styles.infoLabel}>Site</Text>
+              <Text style={styles.infoValue}>{specimenDetails?.collectionSite ?? '—'}</Text>
+            </View>
+            <View style={styles.infoBlockThird}>
+              <Text style={styles.infoLabel}>Method</Text>
+              <Text style={styles.infoValue}>{specimenDetails?.collectionMethod ?? '—'}</Text>
+            </View>
+            <View style={styles.infoBlockThird}>
+              <Text style={styles.infoLabel}>Condition</Text>
+              <Text style={styles.infoValue}>{specimenDetails?.condition ?? '—'}</Text>
+            </View>
+            <View style={styles.infoBlockThird}>
+              <Text style={styles.infoLabel}>Storage</Text>
+              <Text style={styles.infoValue}>{specimenDetails?.storageTemp ?? '—'}</Text>
+            </View>
+            <View style={styles.infoBlockThird}>
+              <Text style={styles.infoLabel}>Tubes</Text>
+              <Text style={styles.infoValue}>{specimenDetails?.tubes ?? '—'}</Text>
+            </View>
+            <View style={styles.infoBlockThird}>
+              <Text style={styles.infoLabel}>Section</Text>
+              <Text style={styles.infoValue}>{specimenDetails?.labSection ?? '—'}</Text>
+            </View>
           </View>
-          <View style={styles.infoBlock}>
-            <Text style={styles.infoLabel}>Patient</Text>
-            <Text style={styles.infoValue}>{patientName}</Text>
-          </View>
-          <View style={styles.infoBlock}>
-            <Text style={styles.infoLabel}>Patient ID</Text>
-            <Text style={styles.infoValue}>{patientId}</Text>
-          </View>
-          <View style={styles.infoBlock}>
-            <Text style={styles.infoLabel}>Age / Gender</Text>
-            <Text style={styles.infoValue}>34 / Male</Text>
-          </View>
-          <View style={styles.infoBlockFull}>
-            <Text style={styles.infoLabel}>Test</Text>
-            <Text style={styles.infoValue}>{testName}</Text>
-          </View>
-          <View style={styles.infoBlock}>
-            <Text style={styles.infoLabel}>Doctor</Text>
-            <Text style={styles.infoValue}>Dr. Ali</Text>
-          </View>
-          <View style={styles.infoBlock}>
-            <Text style={styles.infoLabel}>Priority</Text>
-            <Text style={styles.infoValue}>Routine</Text>
-          </View>
-          <View style={styles.infoBlock}>
-            <Text style={styles.infoLabel}>Collected</Text>
-            <Text style={styles.infoValue}>{collectedAt}</Text>
-          </View>
-        </View>
-      </FormCard>
+        </FormCard>
+      </View>
+
+      {!hasSpecimenData ? (
+        <FormCard>
+          <Text style={styles.sectionTitle}>Chain-of-Custody Hold</Text>
+          <Text style={styles.holdNote}>
+            Specimen details are missing. Complete Sample Collection before releasing or completing this test.
+          </Text>
+        </FormCard>
+      ) : null}
 
       <FormCard>
         <Text style={styles.sectionTitle}>Test Method / Analyzer</Text>
@@ -330,47 +413,6 @@ export default function ResultsEntry() {
       </FormCard>
 
       <FormCard>
-        <Text style={styles.sectionTitle}>Result History</Text>
-        <View style={styles.historyList}>
-          {history.map((item) => (
-            <View key={item.parameter} style={styles.historyRow}>
-              <View style={styles.historyMeta}>
-                <Text style={styles.historyLabel}>{item.parameter}</Text>
-                <Text style={styles.historyRange}>{item.min}-{item.max} {item.unit}</Text>
-              </View>
-              <View style={styles.historySpark}>
-                {item.values.map((value, index) => {
-                  const pct = Math.min(1, Math.max(0, (value - item.min) / (item.max - item.min || 1)));
-                  const height = 6 + pct * 18;
-                  const isLatest = index === item.values.length - 1;
-                  return (
-                    <View
-                      key={`${item.parameter}-${index}`}
-                      style={[
-                        styles.sparkBar,
-                        { height },
-                        isLatest ? styles.sparkBarActive : styles.sparkBarMuted,
-                      ]}
-                    />
-                  );
-                })}
-              </View>
-              <Text style={styles.historyLatest}>{item.values[item.values.length - 1].toFixed(1)}</Text>
-            </View>
-          ))}
-        </View>
-      </FormCard>
-
-      <FormCard>
-        <Text style={styles.sectionTitle}>Upload Lab Files</Text>
-        <View style={styles.uploadRow}>
-          <FileUpload label="Upload Report" hint="PDF" />
-          <FileUpload label="Upload Image" hint="PNG/JPG" />
-          <FileUpload label="Attach File" hint="CSV / Export" />
-        </View>
-      </FormCard>
-
-      <FormCard>
         <Text style={styles.sectionTitle}>Technician Notes</Text>
         <TextInput
           value={notes}
@@ -407,7 +449,7 @@ export default function ResultsEntry() {
       <View style={styles.actions}>
         <PrimaryButton label="Save Draft" onPress={persist} />
         <PrimaryButton label="Submit Result" onPress={handleSubmit} />
-        <PrimaryButton label="Mark Test Completed" onPress={handleMarkCompleted} />
+        <PrimaryButton label="Mark Test Completed" onPress={handleMarkCompleted} disabled={!hasSpecimenData} />
       </View>
 
       <ConfirmModal
@@ -449,16 +491,43 @@ const styles = StyleSheet.create({
     width: '100%',
     gap: 4,
   },
+  infoGridThree: {
+    marginTop: theme.spacing.sm,
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 0,
+  },
+  infoBlockThird: {
+    width: '33.33%',
+    gap: 2,
+    paddingRight: theme.spacing.md,
+    paddingBottom: theme.spacing.sm,
+  },
+  splitRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: theme.spacing.md,
+  },
+  splitCard: {
+    flex: 1,
+    minWidth: 280,
+    padding: theme.spacing.md,
+  },
   infoLabel: {
     fontFamily: theme.font.body,
-    fontSize: 12,
+    fontSize: 11,
     color: theme.colors.slate,
     textTransform: 'uppercase',
-    letterSpacing: 1,
+    letterSpacing: 0.6,
+  },
+  holdNote: {
+    fontFamily: theme.font.body,
+    fontSize: 13,
+    color: '#B91C1C',
   },
   infoValue: {
     fontFamily: theme.font.heading,
-    fontSize: 14,
+    fontSize: 13,
     color: theme.colors.ink,
   },
   formGrid: {
@@ -559,60 +628,6 @@ const styles = StyleSheet.create({
   },
   flagNoteCritical: {
     color: theme.colors.danger,
-  },
-  historyList: {
-    marginTop: theme.spacing.md,
-    gap: theme.spacing.sm,
-  },
-  historyRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: theme.spacing.sm,
-    paddingVertical: theme.spacing.xs,
-  },
-  historyMeta: {
-    minWidth: 140,
-    gap: 2,
-  },
-  historyLabel: {
-    fontFamily: theme.font.heading,
-    fontSize: 13,
-    color: theme.colors.ink,
-  },
-  historyRange: {
-    fontFamily: theme.font.body,
-    fontSize: 11,
-    color: theme.colors.slate,
-  },
-  historySpark: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'flex-end',
-    gap: 6,
-    height: 28,
-  },
-  sparkBar: {
-    width: 10,
-    borderRadius: 6,
-  },
-  sparkBarActive: {
-    backgroundColor: theme.colors.accent,
-  },
-  sparkBarMuted: {
-    backgroundColor: theme.colors.accentSoft,
-  },
-  historyLatest: {
-    width: 50,
-    textAlign: 'right',
-    fontFamily: theme.font.heading,
-    fontSize: 12,
-    color: theme.colors.ink,
-  },
-  uploadRow: {
-    marginTop: theme.spacing.md,
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: theme.spacing.sm,
   },
   notesInput: {
     marginTop: theme.spacing.md,

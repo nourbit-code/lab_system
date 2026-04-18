@@ -14,6 +14,7 @@ type DataTableProps = {
   rowA11yLabels?: string[];
   bodyMaxHeight?: number;
   showsVerticalScrollIndicator?: boolean;
+  embedded?: boolean;
 };
 
 export function DataTable({
@@ -26,6 +27,7 @@ export function DataTable({
   rowA11yLabels,
   bodyMaxHeight,
   showsVerticalScrollIndicator = true,
+  embedded = false,
 }: DataTableProps) {
   const body = (
     <>
@@ -66,8 +68,8 @@ export function DataTable({
     </>
   );
 
-  return (
-    <Card style={styles.card}>
+  const tableContent = (
+    <>
       {title ? <Text style={styles.title}>{title}</Text> : null}
       <ScrollView horizontal showsHorizontalScrollIndicator={false}>
         <View>
@@ -101,13 +103,22 @@ export function DataTable({
           )}
         </View>
       </ScrollView>
-    </Card>
+    </>
   );
+
+  if (embedded) {
+    return <View style={styles.embeddedWrap}>{tableContent}</View>;
+  }
+
+  return <Card style={styles.card}>{tableContent}</Card>;
 }
 
 const styles = StyleSheet.create({
   card: {
     padding: theme.spacing.md,
+  },
+  embeddedWrap: {
+    marginTop: theme.spacing.md,
   },
   title: {
     fontFamily: theme.font.heading,

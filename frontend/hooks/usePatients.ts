@@ -5,7 +5,6 @@ type MedicalSummary = {
   allergies: string;
   chronicConditions: string;
   currentMedications: string;
-  previousAbnormalTests: string;
   previousSurgeries: string;
 };
 
@@ -31,11 +30,27 @@ type Patient = {
 type PatientsState = {
   patients: Patient[];
   addPatient: (patient: Omit<Patient, 'id' | 'lastVisit' | 'lastVisitDate' | 'status' | 'lastTest'> & Partial<Pick<Patient, 'status' | 'lastTest'>>) => void;
+  updatePatient: (id: string, updates: Partial<Pick<Patient, 'phone' | 'email' | 'address'>>) => void;
 };
 
 const PatientsContext = createContext<PatientsState | undefined>(undefined);
 
 const STORAGE_KEY = 'clinic_patients';
+
+const getTodayISODate = () => {
+  const now = new Date();
+  const year = now.getFullYear();
+  const month = String(now.getMonth() + 1).padStart(2, '0');
+  const day = String(now.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+};
+
+const formatDisplayVisitDate = (isoDate: string) => {
+  const [year, month, day] = isoDate.split('-').map(Number);
+  return new Intl.DateTimeFormat('en-US', { month: 'short', day: '2-digit' }).format(
+    new Date(year, month - 1, day),
+  );
+};
 
 const seedPatients: Patient[] = [
   {
@@ -56,7 +71,6 @@ const seedPatients: Patient[] = [
       allergies: 'Penicillin',
       chronicConditions: 'Diabetes',
       currentMedications: 'Metformin',
-      previousAbnormalTests: 'High HbA1c',
       previousSurgeries: 'None',
     },
   },
@@ -78,7 +92,6 @@ const seedPatients: Patient[] = [
       allergies: 'None reported',
       chronicConditions: 'Hypertension',
       currentMedications: 'Amlodipine',
-      previousAbnormalTests: 'Elevated LDL',
       previousSurgeries: 'Appendectomy (2018)',
     },
   },
@@ -96,7 +109,6 @@ const seedPatients: Patient[] = [
       allergies: 'Latex',
       chronicConditions: 'None reported',
       currentMedications: 'None',
-      previousAbnormalTests: 'Low Vitamin D',
       previousSurgeries: 'None',
     },
   },
@@ -114,7 +126,6 @@ const seedPatients: Patient[] = [
       allergies: 'Seafood',
       chronicConditions: 'Hypertension',
       currentMedications: 'Amlodipine',
-      previousAbnormalTests: 'Elevated LDL',
       previousSurgeries: 'C-section (2016)',
     },
   },
@@ -147,7 +158,7 @@ export function PatientsProvider({ children }: PropsWithChildren) {
 
   const addPatient: PatientsState['addPatient'] = (patient) => {
     const id = (Date.now() % 100000).toString().padStart(5, '0');
-    const today = '2026-03-11';
+    const today = getTodayISODate();
     const newPatient: Patient = {
       id,
       name: patient.name,
@@ -162,14 +173,20 @@ export function PatientsProvider({ children }: PropsWithChildren) {
       insuranceExpiry: patient.insuranceExpiry,
       medicalHistory: patient.medicalHistory,
       status: patient.status ?? 'Pending',
-      lastVisit: 'Mar 11',
+      lastVisit: formatDisplayVisitDate(today),
       lastVisitDate: today,
       lastTest: patient.lastTest ?? 'New Registration',
     };
     setPatients((prev) => [newPatient, ...prev]);
   };
 
-  const value = useMemo(() => ({ patients, addPatient }), [patients]);
+  const updatePatient: PatientsState['updatePatient'] = (id, updates) => {
+    setPatients((prev) =>
+      prev.map((patient) => (patient.id === id ? { ...patient, ...updates } : patient)),
+    );
+  };
+
+  const value = useMemo(() => ({ patients, addPatient, updatePatient }), [patients]);
 
   return React.createElement(PatientsContext.Provider, { value }, children);
 }

@@ -43,6 +43,7 @@ export function InsuranceSettingsProvider({ children }: PropsWithChildren) {
   const [discounts, setDiscounts] = useState<Record<string, number>>(
     mergeDiscounts(defaultProviders, {}),
   );
+  const [hydrated, setHydrated] = useState(false);
 
   useEffect(() => {
     if (Platform.OS !== 'web') return;
@@ -55,6 +56,7 @@ export function InsuranceSettingsProvider({ children }: PropsWithChildren) {
           const merged = mergeDiscounts(parsed.providers, parsed.discounts ?? {});
           setProviders(parsed.providers);
           setDiscounts(merged);
+          setHydrated(true);
           return;
         }
       } catch {
@@ -70,21 +72,24 @@ export function InsuranceSettingsProvider({ children }: PropsWithChildren) {
           const merged = mergeDiscounts(parsed, {});
           setProviders(parsed);
           setDiscounts(merged);
+          setHydrated(true);
         }
       } catch {
         // ignore
       }
     }
+
+    setHydrated(true);
   }, []);
 
   useEffect(() => {
-    if (Platform.OS === 'web') {
+    if (Platform.OS === 'web' && hydrated) {
       window.localStorage.setItem(
         SETTINGS_KEY,
         JSON.stringify({ providers, discounts }),
       );
     }
-  }, [providers, discounts]);
+  }, [providers, discounts, hydrated]);
 
   const addProvider = (provider: string) => {
     const cleaned = sanitizeProvider(provider);

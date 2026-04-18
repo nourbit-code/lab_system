@@ -22,12 +22,26 @@ function isImagingOrder(order: { tests: { sample?: string }[] }) {
 
 function normalizeStatus(order: { status: string; tests: { sample?: string }[] }) {
   if (isImagingOrder(order)) {
-    return order.status === 'Completed' ? 'Completed' : 'In Progress';
+    return order.status;
   }
-  if (order.status === 'Pending Sample Collection' || order.status === 'Ready for Testing' || order.status === 'Pending') {
-    return 'Samples Waiting';
-  }
+  if (order.status === 'Waiting for Sample') return 'Samples Waiting';
   return order.status;
+}
+
+function getActionLabel(order: { status: string; tests: { sample?: string }[] }) {
+  if (isImagingOrder(order)) return 'Open Upload';
+  if (order.status === 'Completed') return 'Open Result';
+  return 'Add Samples';
+}
+
+function getStartPath(order: { id: string; status: string; tests: { sample?: string }[] }) {
+  if (isImagingOrder(order)) {
+    return `/lab-tech/radiology/${order.id}`;
+  }
+  if (order.status === 'Completed') {
+    return `/lab-tech/results-multi/${order.id}`;
+  }
+  return '/lab-tech/sample-collection';
 }
 
 export default function ResultsDashboard() {
@@ -40,6 +54,7 @@ export default function ResultsDashboard() {
     const query = search.trim().toLowerCase();
     return orders.filter((order) => {
       if (order.status === 'Cancelled') return false;
+      if (isImagingOrder(order)) return false;
       const status = normalizeStatus(order);
       if (statusFilter !== 'All' && status !== statusFilter) return false;
       if (!query) return true;
@@ -53,9 +68,9 @@ export default function ResultsDashboard() {
   }, [orders, search, statusFilter]);
 
   return (
-    <DashboardLayout title="Results Dashboard">
+    <DashboardLayout title="Tests">
       <FormCard>
-        <Text style={styles.sectionTitle}>Result Filters</Text>
+        <Text style={styles.sectionTitle}>Test Filters</Text>
         <FiltersBar>
           <SearchInput placeholder="Search by patient, test, order" value={search} onChangeText={setSearch} />
           <SelectField
@@ -71,7 +86,7 @@ export default function ResultsDashboard() {
       </FormCard>
 
       <DataTable
-        title="Results"
+        title="Tests"
         columns={['Order', 'Patient', 'Tests', 'Status', 'Action']}
         columnWidths={[90, 170, 320, 160, 150]}
         rows={filtered.map((order) => [
@@ -82,13 +97,13 @@ export default function ResultsDashboard() {
           <Pressable
             onPress={() =>
               router.push({
-                pathname: '/lab-tech/results-entry',
+                pathname: getStartPath(order),
                 params: { orderId: order.id, patient: order.patientName, testId: order.tests[0]?.id },
               } as Href)
             }
             style={styles.startButton}
           >
-            <Text style={styles.startButtonText}>Start Test</Text>
+            <Text style={styles.startButtonText}>{getActionLabel(order)}</Text>
           </Pressable>,
         ])}
       />

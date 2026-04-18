@@ -10,9 +10,9 @@ export function LabTechSidebar() {
 
   const items: NavItem[] = [
     { label: 'Dashboard', path: '/lab-tech', webIcon: 'speedometer-outline', icon: { ios: 'testtube.2', android: 'science', web: 'testtube.2' } },
-    { label: 'Test Queue', path: '/lab-tech/test-queue', webIcon: 'flask-outline', icon: { ios: 'list.bullet.rectangle', android: 'format_list_bulleted', web: 'list.bullet.rectangle' } },
-    { label: 'Results', path: '/lab-tech/results-dashboard', webIcon: 'create-outline', icon: { ios: 'pencil.and.outline', android: 'edit', web: 'pencil.and.outline' } },
+    { label: 'Tests', path: '/lab-tech/results-dashboard', webIcon: 'create-outline', icon: { ios: 'pencil.and.outline', android: 'edit', web: 'pencil.and.outline' } },
     { label: 'Inventory', path: '/lab-tech/inventory', webIcon: 'cube-outline', icon: { ios: 'shippingbox', android: 'inventory_2', web: 'shippingbox' } },
+    { label: 'Settings', path: '/lab-tech/settings', webIcon: 'settings-outline', icon: { ios: 'gearshape', android: 'settings', web: 'gearshape' } },
     { label: 'Radiology Upload', path: '/lab-tech/radiology', webIcon: 'image-outline', icon: { ios: 'camera.viewfinder', android: 'photo_camera', web: 'camera.viewfinder' } },
     { label: 'Completed Tests', path: '/lab-tech/completed-tests', webIcon: 'checkmark-done-outline', icon: { ios: 'checkmark.seal', android: 'check_circle', web: 'checkmark.seal' } },
     { label: 'Profile', path: '/lab-tech/profile', webIcon: 'person-circle-outline', icon: { ios: 'person.crop.circle', android: 'account_circle', web: 'person.crop.circle' } },

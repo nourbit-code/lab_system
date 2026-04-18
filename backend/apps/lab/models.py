@@ -17,15 +17,14 @@ class LabTestType(models.Model):
 
 class LabTestOrder(models.Model):
     class Status(models.TextChoices):
-        ORDERED = "ordered", "Ordered"
-        COLLECTED = "collected", "Collected"
+        WAITING_FOR_SAMPLE = "waiting_for_sample", "Waiting for Sample"
         IN_PROGRESS = "in_progress", "In Progress"
         COMPLETED = "completed", "Completed"
         CANCELLED = "cancelled", "Cancelled"
 
     appointment = models.ForeignKey("appointments.Appointment", on_delete=models.CASCADE, related_name="lab_orders")
     test_type = models.ForeignKey(LabTestType, on_delete=models.PROTECT, related_name="orders")
-    status = models.CharField(max_length=20, choices=Status.choices, default=Status.ORDERED)
+    status = models.CharField(max_length=20, choices=Status.choices, default=Status.WAITING_FOR_SAMPLE)
     price = models.DecimalField(max_digits=10, decimal_places=2, default=0)
     sample_collected_at = models.DateTimeField(blank=True, null=True)
     created_at = models.DateTimeField(auto_now_add=True)

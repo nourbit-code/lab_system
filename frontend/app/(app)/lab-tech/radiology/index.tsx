@@ -13,13 +13,14 @@ import { FormCard } from '@/components/ui/FormCard';
 import { theme } from '@/constants/theme';
 import { useOrders } from '@/hooks/useOrders';
 
-const statusOptions = ['All', 'In Progress', 'Completed'] as const;
+const statusOptions = ['All', 'In Progress', 'Completed', 'Cancelled'] as const;
 const sortOptions = ['Newest', 'Oldest'] as const;
 
 type StatusFilter = typeof statusOptions[number];
 type SortFilter = typeof sortOptions[number];
 
 function normalizeStatus(status: string) {
+  if (status === 'Cancelled') return 'Cancelled';
   return status === 'Completed' ? 'Completed' : 'In Progress';
 }
 
@@ -38,7 +39,7 @@ export default function RadiologyDashboard() {
   const [search, setSearch] = useState('');
 
   const imagingOrders = useMemo(
-    () => orders.filter((order) => hasImaging(order) && order.status !== 'Cancelled'),
+    () => orders.filter((order) => hasImaging(order)),
     [orders],
   );
 
@@ -95,7 +96,13 @@ export default function RadiologyDashboard() {
           `#${order.id}`,
           order.patientName,
           order.tests.map((t) => t.name).join(', '),
-          <StatusBadge status={normalizeStatus(order.status) === 'Completed' ? 'completed' : 'in-progress'} />,
+          <StatusBadge
+            status={normalizeStatus(order.status) === 'Completed'
+              ? 'completed'
+              : normalizeStatus(order.status) === 'Cancelled'
+                ? 'cancelled'
+                : 'in-progress'}
+          />,
           <View style={styles.actionCell}>
             <PrimaryButton
               label="Open"

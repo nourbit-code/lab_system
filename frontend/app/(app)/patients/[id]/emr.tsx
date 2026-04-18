@@ -78,12 +78,7 @@ export default function PatientEmr() {
             <View style={styles.historyItem}>
               <Text style={styles.historyLabel}>Current Medications</Text>
               <Text style={styles.historyValue}>{patient?.medicalHistory?.currentMedications ?? '—'}</Text>
-            </View>
-            <View style={styles.historyItem}>
-              <Text style={styles.historyLabel}>Abnormal Tests</Text>
-              <Text style={styles.historyValue}>{patient?.medicalHistory?.previousAbnormalTests ?? '—'}</Text>
-            </View>
-            <View style={styles.historyItem}>
+            </View>            <View style={styles.historyItem}>
               <Text style={styles.historyLabel}>Surgeries</Text>
               <Text style={styles.historyValue}>{patient?.medicalHistory?.previousSurgeries ?? '—'}</Text>
             </View>
@@ -260,3 +255,4 @@ const styles = StyleSheet.create({
     color: theme.colors.ink,
   },
 });
+

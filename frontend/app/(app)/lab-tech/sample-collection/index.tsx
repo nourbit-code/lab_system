@@ -1,5 +1,5 @@
-import { useMemo, useState } from 'react';
-import { StyleSheet, View, Text, Pressable, Modal, Platform } from 'react-native';
+import { useEffect, useMemo, useState } from 'react';
+import { StyleSheet, View, Text, Pressable, Modal, Platform, ScrollView, TextInput } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import bwipjs from 'bwip-js';
 
@@ -9,20 +9,66 @@ import { SelectField } from '@/components/ui/SelectField';
 import { TextInputField } from '@/components/ui/TextInputField';
 import { PrimaryButton } from '@/components/ui/PrimaryButton';
 import { StatusBadge } from '@/components/ui/StatusBadge';
-import { FileUpload } from '@/components/ui/FileUpload';
 import { theme } from '@/constants/theme';
 import { useOrders, Order } from '@/hooks/useOrders';
 import { usePatients } from '@/hooks/usePatients';
 
 const priorities = ['Routine', 'Urgent', 'STAT'] as const;
 const specimenTypes = ['Whole Blood', 'Serum', 'Plasma', 'Urine', 'Swab'] as const;
-const collectionSites = ['Left Arm', 'Right Arm', 'Finger', 'Other'] as const;
-const collectionMethods = ['Venipuncture', 'Swab', 'Urine Container', 'Biopsy'] as const;
+const collectionSites = [
+  'Left Arm',
+  'Right Arm',
+  'Left Hand',
+  'Right Hand',
+  'Finger (Left)',
+  'Finger (Right)',
+  'Heel',
+  'Forearm',
+  'Foot',
+  'Urine Cup',
+  'Throat',
+  'Nasal',
+  'Wound',
+  'Catheter',
+  'Other',
+] as const;
+const collectionMethods = [
+  'Venipuncture',
+  'Capillary (Fingerstick)',
+  'Capillary (Heelstick)',
+  'Arterial Draw',
+  'Line Draw',
+  'Midstream Urine',
+  'Catheter Urine',
+  'Swab',
+  'Fine Needle Aspiration',
+  'Biopsy',
+  'Sputum Collection',
+  'Stool Collection',
+  'Saliva Collection',
+] as const;
 const conditionOptions = ['Normal', 'Hemolyzed', 'Insufficient', 'Contaminated', 'Clotted'] as const;
 const labSections = ['Hematology', 'Chemistry', 'Microbiology', 'Pathology'] as const;
 const storageTemps = ['Room Temp', 'Refrigerated', 'Frozen'] as const;
+const tubeColors = [
+  'Purple/Lavender (EDTA)',
+  'Light Blue (Citrate)',
+  'Red (Serum)',
+  'Green (Heparin)',
+  'Yellow/Gold (SST)',
+  'Gray (Fluoride/Oxalate)',
+  'Black (ESR)',
+  'Pink (Blood Bank EDTA)',
+  'Royal Blue (Trace Elements)',
+  'White/Pearl (PPT)',
+  'Tan (Lead)',
+  'Orange (RST)',
+  'No Tube (Swab/Container)',
+] as const;
 
 type Option = string;
+const SPECIMEN_STORAGE_KEY = 'lab_specimen_by_order';
+const SAMPLES_KEY = 'lab_samples_by_order';
 
 function generateBarcodeData(text: string) {
   try {
@@ -44,6 +90,9 @@ function printLabel(sampleId: string, barcode: string) {
   if (!barcode) return;
   const win = window.open('', '_blank', 'width=400,height=300');
   if (!win) return;
+  win.onafterprint = () => {
+    win.close();
+  };
   win.document.write(`
     <html>
       <head>
@@ -63,6 +112,59 @@ function printLabel(sampleId: string, barcode: string) {
   win.document.close();
   win.focus();
   win.print();
+}
+
+type OptionPickerModalProps = {
+  visible: boolean;
+  title: string;
+  options: readonly string[];
+  selected?: string;
+  onClose: () => void;
+  onSelect: (value: string) => void;
+};
+
+function OptionPickerModal({ visible, title, options, selected, onClose, onSelect }: OptionPickerModalProps) {
+  const [query, setQuery] = useState('');
+  const filteredOptions = options.filter((option) => option.toLowerCase().includes(query.trim().toLowerCase()));
+
+  useEffect(() => {
+    if (!visible) setQuery('');
+  }, [visible]);
+
+  return (
+    <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
+      <Pressable style={styles.modalBackdrop} onPress={onClose}>
+        <Pressable style={styles.modalCard} onPress={() => null}>
+          <Text style={styles.modalTitle}>{title}</Text>
+          <TextInput
+            value={query}
+            onChangeText={setQuery}
+            placeholder="Search option..."
+            placeholderTextColor={theme.colors.slate}
+            style={styles.modalSearchInput}
+          />
+          <ScrollView style={styles.modalList} contentContainerStyle={styles.modalListContent}>
+            {filteredOptions.length === 0 ? (
+              <Text style={styles.modalEmpty}>No matching options</Text>
+            ) : (
+              filteredOptions.map((option) => (
+                <Pressable
+                  key={option}
+                  style={[styles.modalItem, selected === option && styles.modalItemActive]}
+                  onPress={() => {
+                    onSelect(option);
+                    onClose();
+                  }}
+                >
+                  <Text style={[styles.modalItemText, selected === option && styles.modalItemTextActive]}>{option}</Text>
+                </Pressable>
+              ))
+            )}
+          </ScrollView>
+        </Pressable>
+      </Pressable>
+    </Modal>
+  );
 }
 
 export default function SampleCollection() {
@@ -89,6 +191,25 @@ export default function SampleCollection() {
   const [conditionNotes, setConditionNotes] = useState('');
   const [labSection, setLabSection] = useState<Option>('Hematology');
   const [storageTemp, setStorageTemp] = useState<Option>('Room Temp');
+  const [tubeColor, setTubeColor] = useState<Option>('Purple (EDTA)');
+  const [fastingHours, setFastingHours] = useState('8');
+  const [showTubePicker, setShowTubePicker] = useState(false);
+  const [samples, setSamples] = useState<Array<{
+    id: string;
+    barcodeId: string;
+    specimenType: string;
+    collectionSite: string;
+    collectionMethod: string;
+    volume: string;
+    tubes: string;
+    collectedAt: string;
+    condition: string;
+    conditionNotes: string;
+    labSection: string;
+    storageTemp: string;
+    tubeColor: string;
+    fastingHours: string;
+  }>>([]);
 
   const [showSpecimenPicker, setShowSpecimenPicker] = useState(false);
   const [showSitePicker, setShowSitePicker] = useState(false);
@@ -97,20 +218,106 @@ export default function SampleCollection() {
   const [showStoragePicker, setShowStoragePicker] = useState(false);
 
   const collectedAt = useMemo(() => new Date().toLocaleString(), []);
-  const sampleId = `SMP-${orderId}`;
-  const barcodeId = `${orderId}-BLD`;
-  const barcode = Platform.OS === 'web' ? generateBarcodeData(barcodeId) : '';
+  const nextSampleIndex = samples.length + 1;
+  const nextSampleId = `SMP-${orderId}-${String(nextSampleIndex).padStart(2, '0')}`;
+  const nextBarcodeId = `${orderId}-BLD-${String(nextSampleIndex).padStart(2, '0')}`;
+
+  useEffect(() => {
+    if (Platform.OS !== 'web') return;
+    if (!orderId) return;
+    try {
+      const stored = window.localStorage.getItem(SAMPLES_KEY);
+      if (!stored) return;
+      const parsed = JSON.parse(stored) as Record<string, typeof samples>;
+      if (parsed[orderId]) setSamples(parsed[orderId]);
+    } catch {
+      // ignore
+    }
+  }, [orderId]);
+
+  const persistSpecimen = () => {
+    if (!orderId) return;
+    if (Platform.OS !== 'web') return;
+    const payload = {
+      specimenType,
+      collectionSite,
+      collectionMethod,
+      volume,
+      tubes,
+      collectedAt,
+      condition,
+      conditionNotes,
+      labSection,
+      storageTemp,
+      tubeColor,
+      fastingHours,
+      sampleId: nextSampleId,
+      barcodeId: nextBarcodeId,
+    };
+    try {
+      const stored = window.localStorage.getItem(SPECIMEN_STORAGE_KEY);
+      const parsed = stored ? (JSON.parse(stored) as Record<string, typeof payload>) : {};
+      parsed[orderId] = payload;
+      window.localStorage.setItem(SPECIMEN_STORAGE_KEY, JSON.stringify(parsed));
+    } catch {
+      // ignore
+    }
+  };
+
+  const persistSamples = (nextSamples: typeof samples) => {
+    if (!orderId) return;
+    if (Platform.OS !== 'web') return;
+    try {
+      const stored = window.localStorage.getItem(SAMPLES_KEY);
+      const parsed = stored ? (JSON.parse(stored) as Record<string, typeof samples>) : {};
+      parsed[orderId] = nextSamples;
+      window.localStorage.setItem(SAMPLES_KEY, JSON.stringify(parsed));
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleAddSample = () => {
+    const sampleId = nextSampleId;
+    const barcodeId = nextBarcodeId;
+    const next = [
+      ...samples,
+      {
+        id: sampleId,
+        barcodeId,
+        specimenType,
+        collectionSite,
+        collectionMethod,
+        volume,
+        tubes,
+        collectedAt,
+        condition,
+        conditionNotes,
+        labSection,
+        storageTemp,
+        tubeColor,
+        fastingHours,
+      },
+    ];
+    setSamples(next);
+    persistSamples(next);
+    persistSpecimen();
+  };
 
   const handleCollected = () => {
     if (!orderId) return;
+    persistSpecimen();
+    persistSamples(samples);
     updateOrderStatus(orderId, 'In Progress');
   };
 
   const handleSendToLab = () => {
     if (!orderId) return;
+    persistSpecimen();
+    persistSamples(samples);
     updateOrderStatus(orderId, 'In Progress');
     router.push({
-      pathname: '/lab-tech/results-entry',
+      pathname: `/lab-tech/test-selection/${orderId}`,
       params: {
         orderId,
         testId: params.testId ?? activeOrder?.tests[0]?.id,
@@ -176,10 +383,6 @@ export default function SampleCollection() {
                 <Text style={styles.infoLabel}>Current Medications</Text>
                 <Text style={styles.infoValue}>{patientRecord?.medicalHistory?.currentMedications ?? 'None reported'}</Text>
               </View>
-              <View style={styles.infoBlock}>
-                <Text style={styles.infoLabel}>Previous Abnormal Tests</Text>
-                <Text style={styles.infoValue}>{patientRecord?.medicalHistory?.previousAbnormalTests ?? 'None reported'}</Text>
-              </View>
               <View style={styles.infoBlockFull}>
                 <Text style={styles.infoLabel}>Previous Surgeries</Text>
                 <Text style={styles.infoValue}>{patientRecord?.medicalHistory?.previousSurgeries ?? 'None reported'}</Text>
@@ -201,30 +404,47 @@ export default function SampleCollection() {
           <FormCard>
             <Text style={styles.sectionTitle}>Sample Collection Form</Text>
             <View style={styles.formGrid}>
-              <SelectField label="Specimen Type" value={specimenType} onPress={() => setShowSpecimenPicker(true)} />
               <SelectField label="Collection Site" value={collectionSite} onPress={() => setShowSitePicker(true)} />
               <SelectField label="Collection Method" value={collectionMethod} onPress={() => setShowMethodPicker(true)} />
-              <TextInputField label="Sample Volume (ml)" value={volume} onChangeText={setVolume} />
+              <SelectField label="Tube Color" value={tubeColor} onPress={() => setShowTubePicker(true)} />
+              <TextInputField label="Fasting (hours)" value={fastingHours} onChangeText={setFastingHours} />
               <TextInputField label="Number of Tubes" value={tubes} onChangeText={setTubes} />
               <TextInputField label="Collection Date & Time" value={collectedAt} editable={false} />
+            </View>
+            <View style={styles.actions}>
+              <PrimaryButton label="Add Sample" onPress={handleAddSample} />
             </View>
           </FormCard>
 
           <FormCard>
             <Text style={styles.sectionTitle}>Barcode & Sample Labeling</Text>
-            <View style={styles.barcodeRow}>
-              <View style={styles.barcodeMeta}>
-                <Text style={styles.infoLabel}>Sample ID</Text>
-                <Text style={styles.infoValue}>{sampleId}</Text>
-              </View>
-              <View style={styles.barcodeMeta}>
-                <Text style={styles.infoLabel}>Barcode ID</Text>
-                <Text style={styles.infoValue}>{barcodeId}</Text>
-              </View>
-              <Pressable style={styles.printButton} onPress={() => printLabel(sampleId, barcode)}>
-                <Text style={styles.printButtonText}>Print Label</Text>
-              </Pressable>
-            </View>
+            {samples.length === 0 ? (
+              <Text style={styles.emptyText}>Add a sample to generate barcodes.</Text>
+            ) : (
+              samples.map((sample) => (
+                <View key={sample.id} style={styles.barcodeRow}>
+                  <View style={styles.barcodeMeta}>
+                    <Text style={styles.infoLabel}>Sample ID</Text>
+                    <Text style={styles.infoValue}>{sample.id}</Text>
+                  </View>
+                  <View style={styles.barcodeMeta}>
+                    <Text style={styles.infoLabel}>Barcode ID</Text>
+                    <Text style={styles.infoValue}>{sample.barcodeId ?? sample.id}</Text>
+                  </View>
+                  <Pressable
+                    style={styles.printButton}
+                    onPress={() =>
+                      printLabel(
+                        sample.id,
+                        Platform.OS === 'web' ? generateBarcodeData(sample.barcodeId ?? sample.id) : '',
+                      )
+                    }
+                  >
+                    <Text style={styles.printButtonText}>Print Label</Text>
+                  </Pressable>
+                </View>
+              ))
+            )}
           </FormCard>
 
           <FormCard>
@@ -254,11 +474,6 @@ export default function SampleCollection() {
           </FormCard>
 
           <FormCard>
-            <Text style={styles.sectionTitle}>Attach Files</Text>
-            <FileUpload label="Upload File" hint="Photo, PDF, or document" />
-          </FormCard>
-
-          <FormCard>
             <Text style={styles.sectionTitle}>Technician Information</Text>
             <View style={styles.detailGrid}>
               <TextInputField label="Technician Name" value="Lab Tech 01" editable={false} />
@@ -268,8 +483,7 @@ export default function SampleCollection() {
           </FormCard>
 
           <View style={styles.actions}>
-            <PrimaryButton label="Collect Sample" onPress={handleCollected} />
-            <PrimaryButton label="Send to Lab Queue" onPress={handleSendToLab} />
+            <PrimaryButton label="Select Tests" onPress={handleSendToLab} />
             <Pressable style={styles.cancelButton} onPress={() => router.back()}>
               <Text style={styles.cancelText}>Cancel</Text>
             </Pressable>
@@ -278,6 +492,24 @@ export default function SampleCollection() {
 
         <View style={styles.sideColumn}>
           <FormCard>
+            <Text style={styles.sectionTitle}>Samples Added</Text>
+            <View style={styles.sampleList}>
+              {samples.length === 0 ? (
+                <Text style={styles.alertText}>No samples added yet.</Text>
+              ) : (
+                samples.map((sample) => (
+                  <View key={sample.id} style={styles.sampleRow}>
+                    <Text style={styles.sampleId}>{sample.id}</Text>
+                    <Text style={styles.sampleMeta}>
+                      {sample.specimenType} · {sample.tubeColor} · {sample.volume} ml
+                    </Text>
+                  </View>
+                ))
+              )}
+            </View>
+          </FormCard>
+
+          <FormCard>
             <Text style={styles.sectionTitle}>Order Summary</Text>
             <View style={styles.summaryRow}>
               <Text style={styles.summaryLabel}>Tests</Text>
@@ -285,7 +517,7 @@ export default function SampleCollection() {
             </View>
             <View style={styles.summaryRow}>
               <Text style={styles.summaryLabel}>Specimens</Text>
-              <Text style={styles.summaryValue}>{specimenType}</Text>
+              <Text style={styles.summaryValue}>{samples.length}</Text>
             </View>
             <View style={styles.summaryRow}>
               <Text style={styles.summaryLabel}>Priority</Text>
@@ -304,105 +536,59 @@ export default function SampleCollection() {
         </View>
       </View>
 
-      <Modal visible={showSpecimenPicker} transparent animationType="fade" onRequestClose={() => setShowSpecimenPicker(false)}>
-        <Pressable style={styles.modalBackdrop} onPress={() => setShowSpecimenPicker(false)}>
-          <Pressable style={styles.modalCard} onPress={() => null}>
-            <Text style={styles.modalTitle}>Specimen Type</Text>
-            {specimenTypes.map((option) => (
-              <Pressable
-                key={option}
-                style={styles.modalItem}
-                onPress={() => {
-                  setSpecimenType(option);
-                  setShowSpecimenPicker(false);
-                }}
-              >
-                <Text style={styles.modalItemText}>{option}</Text>
-              </Pressable>
-            ))}
-          </Pressable>
-        </Pressable>
-      </Modal>
+      <OptionPickerModal
+        visible={showSpecimenPicker}
+        title="Specimen Type"
+        options={specimenTypes}
+        selected={specimenType}
+        onClose={() => setShowSpecimenPicker(false)}
+        onSelect={setSpecimenType}
+      />
 
-      <Modal visible={showSitePicker} transparent animationType="fade" onRequestClose={() => setShowSitePicker(false)}>
-        <Pressable style={styles.modalBackdrop} onPress={() => setShowSitePicker(false)}>
-          <Pressable style={styles.modalCard} onPress={() => null}>
-            <Text style={styles.modalTitle}>Collection Site</Text>
-            {collectionSites.map((option) => (
-              <Pressable
-                key={option}
-                style={styles.modalItem}
-                onPress={() => {
-                  setCollectionSite(option);
-                  setShowSitePicker(false);
-                }}
-              >
-                <Text style={styles.modalItemText}>{option}</Text>
-              </Pressable>
-            ))}
-          </Pressable>
-        </Pressable>
-      </Modal>
+      <OptionPickerModal
+        visible={showSitePicker}
+        title="Collection Site"
+        options={collectionSites}
+        selected={collectionSite}
+        onClose={() => setShowSitePicker(false)}
+        onSelect={setCollectionSite}
+      />
 
-      <Modal visible={showMethodPicker} transparent animationType="fade" onRequestClose={() => setShowMethodPicker(false)}>
-        <Pressable style={styles.modalBackdrop} onPress={() => setShowMethodPicker(false)}>
-          <Pressable style={styles.modalCard} onPress={() => null}>
-            <Text style={styles.modalTitle}>Collection Method</Text>
-            {collectionMethods.map((option) => (
-              <Pressable
-                key={option}
-                style={styles.modalItem}
-                onPress={() => {
-                  setCollectionMethod(option);
-                  setShowMethodPicker(false);
-                }}
-              >
-                <Text style={styles.modalItemText}>{option}</Text>
-              </Pressable>
-            ))}
-          </Pressable>
-        </Pressable>
-      </Modal>
+      <OptionPickerModal
+        visible={showMethodPicker}
+        title="Collection Method"
+        options={collectionMethods}
+        selected={collectionMethod}
+        onClose={() => setShowMethodPicker(false)}
+        onSelect={setCollectionMethod}
+      />
 
-      <Modal visible={showSectionPicker} transparent animationType="fade" onRequestClose={() => setShowSectionPicker(false)}>
-        <Pressable style={styles.modalBackdrop} onPress={() => setShowSectionPicker(false)}>
-          <Pressable style={styles.modalCard} onPress={() => null}>
-            <Text style={styles.modalTitle}>Lab Section</Text>
-            {labSections.map((option) => (
-              <Pressable
-                key={option}
-                style={styles.modalItem}
-                onPress={() => {
-                  setLabSection(option);
-                  setShowSectionPicker(false);
-                }}
-              >
-                <Text style={styles.modalItemText}>{option}</Text>
-              </Pressable>
-            ))}
-          </Pressable>
-        </Pressable>
-      </Modal>
+      <OptionPickerModal
+        visible={showSectionPicker}
+        title="Lab Section"
+        options={labSections}
+        selected={labSection}
+        onClose={() => setShowSectionPicker(false)}
+        onSelect={setLabSection}
+      />
 
-      <Modal visible={showStoragePicker} transparent animationType="fade" onRequestClose={() => setShowStoragePicker(false)}>
-        <Pressable style={styles.modalBackdrop} onPress={() => setShowStoragePicker(false)}>
-          <Pressable style={styles.modalCard} onPress={() => null}>
-            <Text style={styles.modalTitle}>Storage Temperature</Text>
-            {storageTemps.map((option) => (
-              <Pressable
-                key={option}
-                style={styles.modalItem}
-                onPress={() => {
-                  setStorageTemp(option);
-                  setShowStoragePicker(false);
-                }}
-              >
-                <Text style={styles.modalItemText}>{option}</Text>
-              </Pressable>
-            ))}
-          </Pressable>
-        </Pressable>
-      </Modal>
+      <OptionPickerModal
+        visible={showStoragePicker}
+        title="Storage Temperature"
+        options={storageTemps}
+        selected={storageTemp}
+        onClose={() => setShowStoragePicker(false)}
+        onSelect={setStorageTemp}
+      />
+
+      <OptionPickerModal
+        visible={showTubePicker}
+        title="Tube Color"
+        options={tubeColors}
+        selected={tubeColor}
+        onClose={() => setShowTubePicker(false)}
+        onSelect={setTubeColor}
+      />
     </DashboardLayout>
   );
 }
@@ -431,15 +617,30 @@ const styles = StyleSheet.create({
     marginTop: theme.spacing.md,
     flexDirection: 'row',
     flexWrap: 'wrap',
-    gap: theme.spacing.md,
+    gap: 12,
   },
   infoBlock: {
-    minWidth: 180,
-    flex: 1,
+    flexGrow: 1,
+    flexShrink: 1,
+    flexBasis: '23%',
+    minWidth: 170,
+    paddingVertical: 10,
+    paddingHorizontal: 12,
+    borderRadius: theme.radius.md,
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+    backgroundColor: '#F8FAFC',
     gap: 4,
   },
   infoBlockFull: {
+    flexBasis: '100%',
     width: '100%',
+    paddingVertical: 10,
+    paddingHorizontal: 12,
+    borderRadius: theme.radius.md,
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+    backgroundColor: '#F8FAFC',
     gap: 4,
   },
   infoLabel: {
@@ -451,7 +652,7 @@ const styles = StyleSheet.create({
   },
   infoValue: {
     fontFamily: theme.font.heading,
-    fontSize: 14,
+    fontSize: 15,
     color: theme.colors.ink,
   },
   detailGrid: {
@@ -483,6 +684,12 @@ const styles = StyleSheet.create({
     fontFamily: theme.font.heading,
     fontSize: 12,
     color: '#F8FAFC',
+  },
+  emptyText: {
+    marginTop: theme.spacing.md,
+    fontFamily: theme.font.body,
+    fontSize: 13,
+    color: theme.colors.slate,
   },
   chipRow: {
     marginTop: theme.spacing.md,
@@ -549,6 +756,27 @@ const styles = StyleSheet.create({
     fontSize: 13,
     color: theme.colors.ink,
   },
+  sampleList: {
+    marginTop: theme.spacing.sm,
+    gap: theme.spacing.sm,
+  },
+  sampleRow: {
+    padding: theme.spacing.sm,
+    borderRadius: theme.radius.md,
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+    backgroundColor: theme.colors.card,
+  },
+  sampleId: {
+    fontFamily: theme.font.heading,
+    fontSize: 12,
+    color: theme.colors.ink,
+  },
+  sampleMeta: {
+    fontFamily: theme.font.body,
+    fontSize: 11,
+    color: theme.colors.slate,
+  },
   alertText: {
     marginTop: theme.spacing.sm,
     fontFamily: theme.font.body,
@@ -559,29 +787,68 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: 'rgba(15, 23, 42, 0.45)',
     justifyContent: 'center',
+    alignItems: 'center',
     padding: theme.spacing.lg,
   },
   modalCard: {
     backgroundColor: theme.colors.card,
     borderRadius: theme.radius.lg,
-    padding: theme.spacing.lg,
+    padding: theme.spacing.md,
     gap: theme.spacing.sm,
     borderWidth: 1,
     borderColor: theme.colors.border,
+    width: '100%',
+    maxWidth: 520,
+    maxHeight: '80%',
   },
   modalTitle: {
     fontFamily: theme.font.heading,
     fontSize: 16,
     color: theme.colors.ink,
   },
+  modalSearchInput: {
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+    borderRadius: theme.radius.md,
+    paddingHorizontal: theme.spacing.md,
+    paddingVertical: 10,
+    fontFamily: theme.font.body,
+    fontSize: 14,
+    color: theme.colors.ink,
+    backgroundColor: '#F8FAFC',
+  },
+  modalList: {
+    width: '100%',
+  },
+  modalListContent: {
+    paddingBottom: theme.spacing.xs,
+    gap: 6,
+  },
   modalItem: {
-    paddingVertical: theme.spacing.sm,
-    borderBottomWidth: 1,
-    borderBottomColor: theme.colors.border,
+    paddingVertical: 10,
+    paddingHorizontal: theme.spacing.md,
+    borderRadius: theme.radius.md,
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+    backgroundColor: '#FFFFFF',
+  },
+  modalItemActive: {
+    borderColor: theme.colors.accent,
+    backgroundColor: theme.colors.accentSoft,
   },
   modalItemText: {
     fontFamily: theme.font.body,
     fontSize: 14,
     color: theme.colors.ink,
+  },
+  modalItemTextActive: {
+    fontFamily: theme.font.heading,
+  },
+  modalEmpty: {
+    fontFamily: theme.font.body,
+    fontSize: 13,
+    color: theme.colors.slate,
+    paddingVertical: theme.spacing.sm,
+    textAlign: 'center',
   },
 });

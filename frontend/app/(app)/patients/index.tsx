@@ -1,379 +1,366 @@
-import { useMemo, useState } from 'react';
-import { View, StyleSheet, Text, Pressable, Modal } from 'react-native';
+import { useEffect, useMemo, useState } from 'react';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { useRouter } from 'expo-router';
 
 import { DashboardLayout } from '@/components/layouts/DashboardLayout';
-import { DataTable } from '@/components/ui/DataTable';
-import { FiltersBar } from '@/components/ui/FiltersBar';
-import { Pagination } from '@/components/ui/Pagination';
 import { SearchInput } from '@/components/ui/SearchInput';
-import { SelectField } from '@/components/ui/SelectField';
+import { Card } from '@/components/ui/Card';
 import { PrimaryButton } from '@/components/ui/PrimaryButton';
-import { Drawer } from '@/components/ui/Drawer';
-import { InfoCard } from '@/components/ui/InfoCard';
-import { TextInputField } from '@/components/ui/TextInputField';
-import { FormCard } from '@/components/ui/FormCard';
 import { theme } from '@/constants/theme';
 import { usePatients, Patient } from '@/hooks/usePatients';
+import { useAuth } from '@/hooks/useAuth';
 
-const statusOptions = ['All', 'Active', 'Pending', 'Inactive'] as const;
-const genderOptions = ['All', 'Male', 'Female', 'Other'] as const;
-const testOptions = ['All', 'CBC', 'Glucose', 'Vitamin D', 'Lipid Profile'] as const;
-const intervalOptions = ['All', 'Last 7 days', 'Last 30 days', 'Last 90 days'] as const;
+const accent = theme.colors.accent;
+const accentSoft = theme.colors.accentSoft;
+const accentDeep = '#0B5A45';
 
-const today = new Date('2026-03-11');
-
-type SortKey = 'name' | 'lastVisitDate' | 'age';
-
-type SortDir = 'asc' | 'desc';
-
-export default function PatientsList() {
+export default function PatientsHistory() {
   const router = useRouter();
+  const { role } = useAuth();
   const { patients } = usePatients();
   const [search, setSearch] = useState('');
-  const [sortKey, setSortKey] = useState<SortKey>('name');
-  const [sortDir, setSortDir] = useState<SortDir>('asc');
-  const [statusFilter, setStatusFilter] = useState<typeof statusOptions[number]>('All');
-  const [genderFilter, setGenderFilter] = useState<typeof genderOptions[number]>('All');
-  const [testFilter, setTestFilter] = useState<typeof testOptions[number]>('All');
-  const [intervalFilter, setIntervalFilter] = useState<typeof intervalOptions[number]>('All');
-  const [fromDate, setFromDate] = useState('');
-  const [toDate, setToDate] = useState('');
   const [selected, setSelected] = useState<Patient | null>(null);
-  const [showFilters, setShowFilters] = useState(false);
-
-  const resetFilters = () => {
-    setStatusFilter('All');
-    setGenderFilter('All');
-    setTestFilter('All');
-    setIntervalFilter('All');
-    setFromDate('');
-    setToDate('');
-  };
 
   const filtered = useMemo(() => {
     const query = search.trim().toLowerCase();
+    if (!query) return patients;
     return patients.filter((p) => {
-      if (query) {
-        const haystack = `${p.name} ${p.id} ${p.phone}`.toLowerCase();
-        if (!haystack.includes(query)) return false;
-      }
-      if (statusFilter !== 'All' && p.status !== statusFilter) return false;
-      if (genderFilter !== 'All' && p.gender !== genderFilter) return false;
-      if (testFilter !== 'All' && p.lastTest !== testFilter) return false;
-
-      if (intervalFilter !== 'All') {
-        const lastVisit = new Date(p.lastVisitDate);
-        const days = intervalFilter === 'Last 7 days' ? 7 : intervalFilter === 'Last 30 days' ? 30 : 90;
-        const cutoff = new Date(today);
-        cutoff.setDate(cutoff.getDate() - days);
-        if (lastVisit < cutoff) return false;
-      }
-
-      if (fromDate && toDate) {
-        const lastVisit = new Date(p.lastVisitDate);
-        const from = new Date(fromDate);
-        const to = new Date(toDate);
-        if (lastVisit < from || lastVisit > to) return false;
-      }
-
-      return true;
+      const haystack = `${p.name} ${p.id} ${p.phone}`.toLowerCase();
+      return haystack.includes(query);
     });
-  }, [patients, search, statusFilter, genderFilter, testFilter, intervalFilter, fromDate, toDate]);
+  }, [patients, search]);
 
-  const sorted = useMemo(() => {
-    return [...filtered].sort((a, b) => {
-      const valueA = a[sortKey];
-      const valueB = b[sortKey];
-      if (valueA < valueB) return sortDir === 'asc' ? -1 : 1;
-      if (valueA > valueB) return sortDir === 'asc' ? 1 : -1;
-      return 0;
-    });
-  }, [filtered, sortKey, sortDir]);
+  useEffect(() => {
+    if (!selected && filtered.length > 0) {
+      setSelected(filtered[0]);
+    }
+    if (selected && !filtered.find((p) => p.id === selected.id)) {
+      setSelected(filtered[0] ?? null);
+    }
+  }, [filtered, selected]);
 
   return (
-    <DashboardLayout title="Patient Directory">
-      <FormCard>
-        <Text style={styles.sectionTitle}>Search Patients</Text>
-        <FiltersBar>
-          <SearchInput placeholder="Search patients" value={search} onChangeText={setSearch} />
-          <Pressable style={styles.filterButton} onPress={() => setShowFilters(true)}>
-            <Text style={styles.filterButtonText}>Filters</Text>
-          </Pressable>
-        </FiltersBar>
-      </FormCard>
-
-      <FormCard>
-        <Text style={styles.sectionTitle}>Sort</Text>
-        <View style={styles.sortRow}>
-          {([
-            { key: 'name', label: 'Name' },
-            { key: 'lastVisitDate', label: 'Last Visit' },
-            { key: 'age', label: 'Age' },
-          ] as { key: SortKey; label: string }[]).map((item) => (
-            <Pressable
-              key={item.key}
-              onPress={() => {
-                if (sortKey === item.key) {
-                  setSortDir(sortDir === 'asc' ? 'desc' : 'asc');
-                } else {
-                  setSortKey(item.key);
-                  setSortDir('asc');
-                }
-              }}
-              style={[styles.sortChip, sortKey === item.key && styles.sortChipActive]}
-            >
-              <Text style={[styles.sortChipText, sortKey === item.key && styles.sortChipTextActive]}>
-                {item.label} {sortKey === item.key ? (sortDir === 'asc' ? '?' : '?') : ''}
-              </Text>
-            </Pressable>
-          ))}
-          <View style={styles.actions}>
-            <PrimaryButton label="New Patient" onPress={() => router.push('/receptionist/add-patient')} />
+    <DashboardLayout title="Patients Directory">
+      <View style={styles.layout}>
+        <View style={styles.listColumn}>
+          <View style={styles.searchRow}>
+            <SearchInput placeholder="Search patients..." value={search} onChangeText={setSearch} />
+          </View>
+          <Text style={styles.countText}>{filtered.length} patients found</Text>
+          <View style={styles.list}>
+            {filtered.map((patient) => {
+              const isSelected = selected?.id === patient.id;
+              return (
+                <Pressable
+                  key={patient.id}
+                  onPress={() => setSelected(patient)}
+                  style={({ hovered }) => [
+                    styles.patientCard,
+                    hovered && styles.patientCardHover,
+                    isSelected && styles.patientCardActive,
+                  ]}
+                >
+                  <View style={styles.patientRow}>
+                    <View style={styles.patientMeta}>
+                      <Text style={styles.patientName}>{patient.name}</Text>
+                      <Text style={styles.patientSub}>Last Service: {patient.lastTest}</Text>
+                      <Text style={styles.patientSub}>Last Visit: {patient.lastVisitDate}</Text>
+                    </View>
+                    <View style={styles.cardActions}>
+                      {role === 'lab-tech' ? (
+                        <Pressable
+                          style={[styles.actionButton, styles.actionButtonGhost]}
+                          onPress={() =>
+                            router.push({
+                              pathname: '/receptionist/create-order',
+                              params: { patientId: patient.id },
+                            })
+                          }
+                        >
+                          <Text style={[styles.actionLabel, styles.actionLabelGhost]}>Create Order</Text>
+                        </Pressable>
+                      ) : null}
+                      <Pressable
+                        style={[styles.actionButton, styles.actionButtonSolid]}
+                        onPress={() => router.push(`/patients/${patient.id}`)}
+                      >
+                        <Text style={styles.actionLabel}>Details</Text>
+                      </Pressable>
+                    </View>
+                  </View>
+                </Pressable>
+              );
+            })}
           </View>
         </View>
-      </FormCard>
 
-      <DataTable
-        title={`Patients (${sorted.length})`}
-        columns={['Patient', 'ID', 'Last Visit', 'Gender', 'Age', 'Action']}
-        rows={sorted.map((p) => [
-          p.name,
-          p.id,
-          p.lastVisit,
-          p.gender,
-          p.age.toString(),
-          <PrimaryButton label="Create Order" onPress={() => router.push({ pathname: '/receptionist/create-order', params: { patientId: p.id } })} />,
-        ])}
-        rowKeys={sorted.map((p) => p.id)}
-        onRowPress={(index) => setSelected(sorted[index])}
-      />
-      <View style={styles.pagination}>
-        <Pagination current={1} total={4} />
+        <Card style={styles.detailCard}>
+          {selected ? (
+            <View style={styles.detailContent}>
+              <View style={styles.detailHeader}>
+                <View style={styles.avatar}>
+                  <Text style={styles.avatarText}>{selected.name.charAt(0).toUpperCase()}</Text>
+                </View>
+                <View style={styles.detailHeaderText}>
+                  <Text style={styles.detailTitle}>Patient Details</Text>
+                  <Text style={styles.detailName}>{selected.name}</Text>
+                  <View style={styles.genderChip}>
+                    <Text style={styles.genderText}>{selected.gender}</Text>
+                  </View>
+                </View>
+              </View>
+              <View style={styles.detailDivider} />
+
+              <View style={styles.detailGrid}>
+                <View style={styles.detailItem}>
+                  <Text style={styles.detailLabel}>Age</Text>
+                  <Text style={styles.detailValue}>{selected.age} years</Text>
+                </View>
+                <View style={styles.detailItem}>
+                  <Text style={styles.detailLabel}>Phone</Text>
+                  <Text style={styles.detailValue}>{selected.phone}</Text>
+                </View>
+                <View style={styles.detailItem}>
+                  <Text style={styles.detailLabel}>Last Service</Text>
+                  <Text style={styles.detailValue}>{selected.lastTest}</Text>
+                </View>
+                <View style={styles.detailItem}>
+                  <Text style={styles.detailLabel}>Last Visit</Text>
+                  <Text style={styles.detailValue}>{selected.lastVisitDate}</Text>
+                </View>
+              </View>
+
+              <View style={styles.quickActions}>
+                <Pressable style={styles.secondaryButton} onPress={() => router.push(`/patients/${selected.id}`)}>
+                  <Text style={styles.secondaryLabel}>View Full Profile</Text>
+                </Pressable>
+                <PrimaryButton
+                  label="Create Order"
+                  onPress={() => router.push({ pathname: '/receptionist/create-order', params: { patientId: selected.id } })}
+                />
+              </View>
+            </View>
+          ) : (
+            <View style={styles.emptyState}>
+              <Text style={styles.emptyTitle}>Select a patient</Text>
+              <Text style={styles.emptyText}>Choose a patient to preview their profile summary.</Text>
+            </View>
+          )}
+        </Card>
       </View>
-
-      <Modal visible={showFilters} transparent animationType="fade" onRequestClose={() => setShowFilters(false)}>
-        <Pressable style={styles.modalBackdrop} onPress={() => setShowFilters(false)}>
-          <Pressable style={styles.modalCard} onPress={() => null}>
-            <Text style={styles.modalTitle}>Filters</Text>
-
-            <Text style={styles.sectionLabel}>Status</Text>
-            <View style={styles.chipRow}>
-              {statusOptions.map((option) => (
-                <Pressable
-                  key={option}
-                  onPress={() => setStatusFilter(option)}
-                  style={[styles.filterChip, statusFilter === option && styles.filterChipActive]}
-                >
-                  <Text style={[styles.filterText, statusFilter === option && styles.filterTextActive]}>{option}</Text>
-                </Pressable>
-              ))}
-            </View>
-
-            <Text style={styles.sectionLabel}>Gender</Text>
-            <View style={styles.chipRow}>
-              {genderOptions.map((option) => (
-                <Pressable
-                  key={option}
-                  onPress={() => setGenderFilter(option)}
-                  style={[styles.filterChip, genderFilter === option && styles.filterChipActive]}
-                >
-                  <Text style={[styles.filterText, genderFilter === option && styles.filterTextActive]}>{option}</Text>
-                </Pressable>
-              ))}
-            </View>
-
-            <Text style={styles.sectionLabel}>Test Type</Text>
-            <View style={styles.chipRow}>
-              {testOptions.map((option) => (
-                <Pressable
-                  key={option}
-                  onPress={() => setTestFilter(option)}
-                  style={[styles.filterChip, testFilter === option && styles.filterChipActive]}
-                >
-                  <Text style={[styles.filterText, testFilter === option && styles.filterTextActive]}>{option}</Text>
-                </Pressable>
-              ))}
-            </View>
-
-            <Text style={styles.sectionLabel}>Last Visit Interval</Text>
-            <View style={styles.chipRow}>
-              {intervalOptions.map((option) => (
-                <Pressable
-                  key={option}
-                  onPress={() => setIntervalFilter(option)}
-                  style={[styles.filterChip, intervalFilter === option && styles.filterChipActive]}
-                >
-                  <Text style={[styles.filterText, intervalFilter === option && styles.filterTextActive]}>{option}</Text>
-                </Pressable>
-              ))}
-            </View>
-
-            <View style={styles.dateRow}>
-              <TextInputField label="From (YYYY-MM-DD)" placeholder="2026-03-01" value={fromDate} onChangeText={setFromDate} />
-              <TextInputField label="To (YYYY-MM-DD)" placeholder="2026-03-11" value={toDate} onChangeText={setToDate} />
-            </View>
-
-            <View style={styles.modalActions}>
-              <Pressable style={styles.clearButton} onPress={resetFilters}>
-                <Text style={styles.clearText}>Clear</Text>
-              </Pressable>
-              <PrimaryButton label="Apply" onPress={() => setShowFilters(false)} />
-            </View>
-          </Pressable>
-        </Pressable>
-      </Modal>
-
-      <Drawer visible={!!selected} onClose={() => setSelected(null)}>
-        {selected ? (
-          <View style={styles.drawerContent}>
-            <Text style={styles.drawerTitle}>{selected.name}</Text>
-            <InfoCard title="Patient ID" value={selected.id} />
-            <InfoCard title="Phone" value={selected.phone} />
-            <InfoCard title="Age" value={selected.age.toString()} />
-            <InfoCard title="Gender" value={selected.gender} />
-            <InfoCard title="Last Test" value={selected.lastTest} />
-            <PrimaryButton label="Close" onPress={() => setSelected(null)} />
-          </View>
-        ) : null}
-      </Drawer>
     </DashboardLayout>
   );
 }
 
 const styles = StyleSheet.create({
-  filterButton: {
-    paddingHorizontal: theme.spacing.md,
-    paddingVertical: theme.spacing.sm,
-    borderRadius: theme.radius.md,
-    backgroundColor: theme.colors.card,
-    borderWidth: 1,
-    borderColor: theme.colors.border,
+  searchRow: {
+    width: '100%',
+    marginBottom: 4,
   },
-  filterButtonText: {
+  layout: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 20,
+    alignItems: 'flex-start',
+  },
+  listColumn: {
+    flex: 3,
+    minWidth: 320,
+    gap: 10,
+  },
+  countText: {
     fontFamily: theme.font.body,
     fontSize: 12,
     textTransform: 'uppercase',
     letterSpacing: 1,
+    color: theme.colors.slate,
+    marginBottom: 2,
+  },
+  list: {
+    gap: 12,
+  },
+  patientCard: {
+    backgroundColor: theme.colors.card,
+    borderRadius: theme.radius.lg,
+    paddingVertical: 14,
+    paddingHorizontal: 20,
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+  },
+  patientCardHover: {
+    borderColor: '#CDE9E0',
+  },
+  patientCardActive: {
+    backgroundColor: accentSoft,
+    borderColor: accent,
+  },
+  patientRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 12,
+    alignItems: 'flex-start',
+    justifyContent: 'space-between',
+  },
+  patientMeta: {
+    gap: 4,
+  },
+  patientName: {
+    fontFamily: theme.font.heading,
+    fontSize: 15,
     color: theme.colors.ink,
   },
-  sectionTitle: {
+  patientSub: {
+    fontFamily: theme.font.body,
+    fontSize: 12,
+    color: theme.colors.slate,
+  },
+  cardActions: {
+    flexDirection: 'row',
+    gap: theme.spacing.sm,
+    alignItems: 'center',
+    alignSelf: 'center',
+  },
+  actionButton: {
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+    borderRadius: 999,
+    borderWidth: 1,
+  },
+  actionButtonGhost: {
+    backgroundColor: '#FFFFFF',
+    borderColor: accent,
+  },
+  actionButtonSolid: {
+    backgroundColor: accent,
+    borderColor: accent,
+  },
+  actionLabel: {
+    fontFamily: theme.font.heading,
+    fontSize: 12,
+    color: '#FFFFFF',
+    textTransform: 'uppercase',
+    letterSpacing: 0.8,
+  },
+  actionLabelGhost: {
+    color: accent,
+  },
+  detailCard: {
+    flex: 1,
+    minWidth: 320,
+    maxWidth: 340,
+    alignSelf: 'flex-start',
+    marginTop: 0,
+  },
+  detailContent: {
+    gap: theme.spacing.md,
+  },
+  detailHeader: {
+    alignItems: 'center',
+    gap: 10,
+  },
+  avatar: {
+    width: 76,
+    height: 76,
+    borderRadius: 38,
+    backgroundColor: accentSoft,
+    borderWidth: 2,
+    borderColor: accent,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  avatarText: {
+    fontFamily: theme.font.heading,
+    fontSize: 25,
+    color: accent,
+  },
+  detailHeaderText: {
+    alignItems: 'center',
+    gap: 4,
+  },
+  detailDivider: {
+    height: 1,
+    backgroundColor: theme.colors.border,
+    opacity: 0.6,
+    marginTop: 2,
+  },
+  detailTitle: {
+    fontFamily: theme.font.body,
+    fontSize: 12,
+    textTransform: 'uppercase',
+    letterSpacing: 1,
+    color: theme.colors.slate,
+  },
+  detailName: {
     fontFamily: theme.font.heading,
     fontSize: 16,
     color: theme.colors.ink,
   },
-  sortRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    alignItems: 'center',
-    gap: theme.spacing.sm,
-  },
-  sortChip: {
-    paddingHorizontal: theme.spacing.md,
-    paddingVertical: 6,
+  genderChip: {
+    paddingHorizontal: 12,
+    paddingVertical: 4,
     borderRadius: 999,
+    backgroundColor: '#E0F2F1',
+  },
+  genderText: {
+    fontFamily: theme.font.body,
+    fontSize: 11,
+    color: accentDeep,
+    textTransform: 'uppercase',
+    letterSpacing: 1,
+  },
+  detailGrid: {
+    gap: 10,
+  },
+  detailItem: {
+    backgroundColor: '#F8FAFC',
+    borderRadius: theme.radius.md,
     borderWidth: 1,
     borderColor: theme.colors.border,
-    backgroundColor: theme.colors.card,
+    paddingVertical: 12,
+    paddingHorizontal: 14,
+    gap: 4,
   },
-  sortChipActive: {
-    backgroundColor: theme.colors.accentSoft,
-    borderColor: '#99F6E4',
-  },
-  sortChipText: {
+  detailLabel: {
     fontFamily: theme.font.body,
-    fontSize: 12,
-    color: theme.colors.slate,
-  },
-  sortChipTextActive: {
-    color: theme.colors.ink,
-  },
-  actions: {
-    marginLeft: 'auto',
-  },
-  pagination: {
-    alignItems: 'flex-end',
-  },
-  modalBackdrop: {
-    flex: 1,
-    backgroundColor: 'rgba(15, 23, 42, 0.45)',
-    justifyContent: 'center',
-    padding: theme.spacing.lg,
-  },
-  modalCard: {
-    backgroundColor: theme.colors.card,
-    borderRadius: theme.radius.lg,
-    padding: theme.spacing.lg,
-    gap: theme.spacing.md,
-    borderWidth: 1,
-    borderColor: theme.colors.border,
-  },
-  modalTitle: {
-    fontFamily: theme.font.heading,
-    fontSize: 18,
-    color: theme.colors.ink,
-  },
-  sectionLabel: {
-    fontFamily: theme.font.body,
-    fontSize: 12,
+    fontSize: 11,
     textTransform: 'uppercase',
     letterSpacing: 1,
     color: theme.colors.slate,
   },
-  chipRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: theme.spacing.sm,
-  },
-  filterChip: {
-    paddingHorizontal: theme.spacing.md,
-    paddingVertical: 6,
-    borderRadius: 999,
-    borderWidth: 1,
-    borderColor: theme.colors.border,
-    backgroundColor: theme.colors.card,
-  },
-  filterChipActive: {
-    backgroundColor: theme.colors.accentSoft,
-    borderColor: '#99F6E4',
-  },
-  filterText: {
-    fontFamily: theme.font.body,
-    fontSize: 12,
-    color: theme.colors.slate,
-  },
-  filterTextActive: {
+  detailValue: {
+    fontFamily: theme.font.heading,
+    fontSize: 14,
     color: theme.colors.ink,
   },
-  dateRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: theme.spacing.md,
+  quickActions: {
+    gap: 10,
+    paddingTop: 2,
   },
-  modalActions: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: theme.spacing.sm,
-  },
-  clearButton: {
-    paddingHorizontal: theme.spacing.md,
-    paddingVertical: theme.spacing.sm,
+  secondaryButton: {
     borderRadius: theme.radius.md,
     borderWidth: 1,
-    borderColor: theme.colors.border,
+    borderColor: accent,
+    paddingVertical: 12,
+    alignItems: 'center',
   },
-  clearText: {
-    fontFamily: theme.font.body,
+  secondaryLabel: {
+    fontFamily: theme.font.heading,
     fontSize: 12,
-    color: theme.colors.ink,
+    textTransform: 'uppercase',
+    letterSpacing: 1,
+    color: accent,
   },
-  drawerContent: {
-    gap: theme.spacing.sm,
+  emptyState: {
+    gap: theme.spacing.xs,
   },
-  drawerTitle: {
+  emptyTitle: {
     fontFamily: theme.font.heading,
     fontSize: 18,
     color: theme.colors.ink,
+  },
+  emptyText: {
+    fontFamily: theme.font.body,
+    fontSize: 13,
+    color: theme.colors.slate,
   },
 });

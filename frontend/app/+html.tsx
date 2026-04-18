@@ -30,6 +30,7 @@ export default function Root({ children }: { children: React.ReactNode }) {
 const responsiveBackground = `
 body {
   background-color: #fff;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Helvetica Neue", Arial, sans-serif;
 }
 @media (prefers-color-scheme: dark) {
   body {
@@ -42,17 +43,30 @@ body {
   border: 1px solid #E6EAF0;
   border-radius: 16px;
   padding: 12px 16px;
-  font-family: "SpaceMono", monospace;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Helvetica Neue", Arial, sans-serif;
   font-size: 15px;
   color: #0F172A;
   background-color: #FBFCFE;
+}
+
+.react-datepicker-wrapper {
+  width: 100%;
+}
+
+.react-datepicker-popper {
+  z-index: 9999 !important;
+}
+
+#react-datepicker-portal {
+  position: relative;
+  z-index: 9999;
 }
 
 .react-datepicker {
   border: 1px solid #E6EAF0;
   border-radius: 16px;
   overflow: hidden;
-  font-family: "SpaceMono", monospace;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Helvetica Neue", Arial, sans-serif;
 }
 
 .react-datepicker__header {

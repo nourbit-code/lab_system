@@ -18,10 +18,12 @@ import { theme } from '@/constants/theme';
 import { useOrders, Order } from '@/hooks/useOrders';
 
 const statusOptions = ['All', 'Samples Waiting', 'In Progress', 'Completed', 'Cancelled'] as const;
+const priorityOptions = ['All', 'Routine', 'Urgent', 'STAT'] as const;
 const sampleOptions = ['All', 'Blood', 'Urine', 'Stool', 'Swab', 'Tissue', 'Imaging'] as const;
 const dateOptions = ['Today', 'This Week', 'Custom Range'] as const;
 
 type StatusFilter = typeof statusOptions[number];
+type PriorityFilter = typeof priorityOptions[number];
 type SampleFilter = typeof sampleOptions[number];
 type DateFilter = typeof dateOptions[number];
 
@@ -91,10 +93,9 @@ function isImagingOrder(order: Order) {
 
 function normalizeStatus(order: Order) {
   if (isImagingOrder(order)) {
-    return order.status === 'Completed' ? 'Completed' : 'In Progress';
+    return order.status;
   }
-  if (order.status === 'Pending Sample Collection' || order.status === 'Pending') return 'Samples Waiting';
-  if (order.status === 'Ready for Testing') return 'In Progress';
+  if (order.status === 'Waiting for Sample') return 'Samples Waiting';
   return order.status;
 }
 
@@ -194,6 +195,7 @@ export default function ReceptionistOrders() {
   const router = useRouter();
   const { orders, updateOrderStatus } = useOrders();
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('All');
+  const [priorityFilter, setPriorityFilter] = useState<PriorityFilter>('All');
   const [sampleFilter, setSampleFilter] = useState<SampleFilter>('All');
   const [dateFilter, setDateFilter] = useState<DateFilter>('Today');
   const [rangeStart, setRangeStart] = useState('');
@@ -202,13 +204,14 @@ export default function ReceptionistOrders() {
   const [rangeEndDate, setRangeEndDate] = useState<Date | null>(null);
   const [search, setSearch] = useState('');
   const [selected, setSelected] = useState<Order | null>(null);
-  const [sortKey, setSortKey] = useState<'id' | 'date' | 'patient'>('date');
+  const [sortKey, setSortKey] = useState<'id' | 'date' | 'patient' | 'priority'>('date');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
   const [showFilters, setShowFilters] = useState(false);
   const [chartWidth, setChartWidth] = useState(0);
 
   const resetFilters = () => {
     setStatusFilter('All');
+    setPriorityFilter('All');
     setSampleFilter('All');
     setDateFilter('Today');
     setRangeStart('');
@@ -287,6 +290,8 @@ export default function ReceptionistOrders() {
     return orders.filter((order) => {
       const displayStatus = normalizeStatus(order);
       if (statusFilter !== 'All' && displayStatus !== statusFilter) return false;
+      const orderPriority = order.priority ?? 'Routine';
+      if (priorityFilter !== 'All' && orderPriority !== priorityFilter) return false;
 
       const samples = getSampleTypes(order);
       if (sampleFilter !== 'All' && !samples.includes(sampleFilter)) return false;
@@ -319,7 +324,7 @@ export default function ReceptionistOrders() {
 
       return true;
     });
-  }, [orders, statusFilter, sampleFilter, dateFilter, rangeStart, rangeEnd, search, today]);
+  }, [orders, statusFilter, priorityFilter, sampleFilter, dateFilter, rangeStart, rangeEnd, search, today]);
 
   const sorted = useMemo(() => {
     return [...filtered].sort((a, b) => {
@@ -329,6 +334,16 @@ export default function ReceptionistOrders() {
       }
       if (sortKey === 'patient') {
         return a.patientName.localeCompare(b.patientName) * dir;
+      }
+      if (sortKey === 'priority') {
+        const rank: Record<'Routine' | 'Urgent' | 'STAT', number> = {
+          Routine: 1,
+          Urgent: 2,
+          STAT: 3,
+        };
+        const aPriority = a.priority ?? 'Routine';
+        const bPriority = b.priority ?? 'Routine';
+        return (rank[aPriority] - rank[bPriority]) * dir;
       }
       return a.id.localeCompare(b.id) * dir;
     });
@@ -429,8 +444,9 @@ export default function ReceptionistOrders() {
           {([
             { key: 'date', label: 'Date' },
             { key: 'patient', label: 'Patient' },
+            { key: 'priority', label: 'Priority' },
             { key: 'id', label: 'Order ID' },
-          ] as { key: 'id' | 'date' | 'patient'; label: string }[]).map((item) => (
+          ] as { key: 'id' | 'date' | 'patient' | 'priority'; label: string }[]).map((item) => (
             <Pressable
               key={item.key}
               onPress={() => {
@@ -452,8 +468,8 @@ export default function ReceptionistOrders() {
       </View>
 
       <DataTable
-        columns={['Order ID', 'Patient Name', 'Patient ID', 'Tests', 'Sample Type', 'Status', 'Date', 'Actions']}
-        columnWidths={[110, 160, 120, 260, 140, 160, 120, 220]}
+        columns={['Order ID', 'Patient Name', 'Patient ID', 'Tests', 'Sample Type', 'Priority', 'Status', 'Date', 'Actions']}
+        columnWidths={[110, 160, 120, 260, 140, 110, 150, 120, 220]}
         rows={sorted.map((order) => {
           const samples = getSampleTypes(order).join(', ');
           const status = normalizeStatus(order);
@@ -464,6 +480,7 @@ export default function ReceptionistOrders() {
             order.patientId,
             order.tests.map((t) => t.name).join(', '),
             samples || 'N/A',
+            order.priority ?? 'Routine',
             status,
             order.date,
             (
@@ -539,6 +556,19 @@ export default function ReceptionistOrders() {
                   style={[styles.filterChip, sampleFilter === option && styles.filterChipActive]}
                 >
                   <Text style={[styles.filterText, sampleFilter === option && styles.filterTextActive]}>{option}</Text>
+                </Pressable>
+              ))}
+            </View>
+
+            <Text style={styles.sectionLabel}>Priority</Text>
+            <View style={styles.chipRow}>
+              {priorityOptions.map((option) => (
+                <Pressable
+                  key={option}
+                  onPress={() => setPriorityFilter(option)}
+                  style={[styles.filterChip, priorityFilter === option && styles.filterChipActive]}
+                >
+                  <Text style={[styles.filterText, priorityFilter === option && styles.filterTextActive]}>{option}</Text>
                 </Pressable>
               ))}
             </View>
@@ -868,6 +898,7 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: 'rgba(15, 23, 42, 0.45)',
     justifyContent: 'center',
+    alignItems: 'center',
     padding: theme.spacing.lg,
   },
   modalCard: {
@@ -877,6 +908,9 @@ const styles = StyleSheet.create({
     gap: theme.spacing.md,
     borderWidth: 1,
     borderColor: theme.colors.border,
+    width: '100%',
+    maxWidth: 920,
+    maxHeight: '88%',
   },
   modalTitle: {
     fontFamily: theme.font.heading,

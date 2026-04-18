@@ -1,9 +1,10 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { View, StyleSheet, Text, Pressable, Modal, Platform, ScrollView } from 'react-native';
 import DatePicker from 'react-datepicker';
 import 'react-datepicker/dist/react-datepicker.css';
 import bwipjs from 'bwip-js';
 import { Asset } from 'expo-asset';
+import { useLocalSearchParams, useRouter } from 'expo-router';
 
 import { DashboardLayout } from '@/components/layouts/DashboardLayout';
 import { FormCard } from '@/components/ui/FormCard';
@@ -20,10 +21,11 @@ import { useOrders, Order } from '@/hooks/useOrders';
 const appLogo = require('@/assets/images/icon.png');
 
 const methodOptions = ['All', 'Cash', 'Visa'] as const;
-const dateOptions = ['Today', 'This Week', 'Custom Range'] as const;
+const dateOptions = ['All', 'Today', 'This Week', 'Custom Range'] as const;
 
 type MethodFilter = typeof methodOptions[number];
 type DateFilter = typeof dateOptions[number];
+type InsuranceFilter = string;
 
 function parseDate(value?: string) {
   if (!value) return null;
@@ -80,10 +82,14 @@ function loadImageDataUrl(uri: string): Promise<string> {
 }
 
 export default function Billing() {
+  const params = useLocalSearchParams<{ invoiceId?: string }>();
+  const router = useRouter();
   const { orders } = useOrders();
   const [search, setSearch] = useState('');
   const [methodFilter, setMethodFilter] = useState<MethodFilter>('All');
-  const [dateFilter, setDateFilter] = useState<DateFilter>('Today');
+  const [dateFilter, setDateFilter] = useState<DateFilter>('All');
+  const [insuranceFilter, setInsuranceFilter] = useState<InsuranceFilter>('All');
+  const [insuranceQuery, setInsuranceQuery] = useState('');
   const [rangeStart, setRangeStart] = useState('');
   const [rangeEnd, setRangeEnd] = useState('');
   const [rangeStartDate, setRangeStartDate] = useState<Date | null>(null);
@@ -95,7 +101,8 @@ export default function Billing() {
 
   const resetFilters = () => {
     setMethodFilter('All');
-    setDateFilter('Today');
+    setDateFilter('All');
+    setInsuranceFilter('All');
     setRangeStart('');
     setRangeEnd('');
     setRangeStartDate(null);
@@ -103,6 +110,38 @@ export default function Billing() {
   };
 
   const today = useMemo(() => new Date(), []);
+  const insuranceOptions = useMemo(() => {
+    const names = new Set<string>();
+    orders.forEach((order) => {
+      if (order.insurance) names.add(order.insurance);
+    });
+    return ['All', ...Array.from(names)];
+  }, [orders]);
+
+  const filteredInsuranceOptions = useMemo(() => {
+    const query = insuranceQuery.trim().toLowerCase();
+    if (!query) return insuranceOptions;
+    return insuranceOptions.filter((option) => option.toLowerCase().includes(query));
+  }, [insuranceOptions, insuranceQuery]);
+
+  const invoicesToday = useMemo(
+    () => orders.filter((order) => {
+      const orderDate = parseDate(order.date);
+      return orderDate ? isSameDay(orderDate, today) : false;
+    }).length,
+    [orders, today],
+  );
+
+  const totalIncomeThisWeek = useMemo(() => {
+    const weekStart = new Date(today);
+    weekStart.setDate(today.getDate() - 6);
+    return orders.reduce((sum, order) => {
+      const orderDate = parseDate(order.date);
+      if (!orderDate) return sum;
+      if (!isWithinRange(orderDate, weekStart, today)) return sum;
+      return sum + (order.amountPaid ?? 0);
+    }, 0);
+  }, [orders, today]);
 
   const filtered = useMemo(() => {
     const query = search.trim().toLowerCase();
@@ -113,6 +152,7 @@ export default function Billing() {
 
     return orders.filter((order) => {
       if (methodFilter !== 'All' && order.paymentMethod !== methodFilter) return false;
+      if (insuranceFilter !== 'All' && order.insurance !== insuranceFilter) return false;
 
       const orderDate = parseDate(order.date);
       if (orderDate) {
@@ -135,7 +175,7 @@ export default function Billing() {
       if (query && !haystack.includes(query)) return false;
       return true;
     });
-  }, [orders, search, methodFilter, dateFilter, rangeStart, rangeEnd, today]);
+  }, [orders, search, methodFilter, insuranceFilter, dateFilter, rangeStart, rangeEnd, today]);
 
   const recent = useMemo(() => {
     return [...filtered].sort((a, b) => {
@@ -150,24 +190,25 @@ export default function Billing() {
         return (a.total - b.total) * dir;
       }
       return (a.date < b.date ? -1 : a.date > b.date ? 1 : 0) * dir;
-    });
+    }).slice(0, 10);
   }, [filtered, sortKey, sortDir]);
 
-  const handlePrintInvoice = async (order: Order) => {
-    const logoUri = Asset.fromModule(appLogo).uri;
-    const logoDataUrl = await loadImageDataUrl(logoUri);
-    const barcodeDataUrl = generateBarcodeData(order.invoiceId);
-    const discountLabel = order.discountPercent ? `Discount (${order.discountPercent}%)` : 'Discount';
-    const paymentMethod = order.paymentMethod;
+  useEffect(() => {
+    if (!params.invoiceId) return;
+    const match = orders.find((order) => order.invoiceId === params.invoiceId);
+    if (match) {
+      setSelected(match);
+    }
+  }, [orders, params.invoiceId]);
 
+  const handlePrintInvoice = async (order: Order) => {
+    const paymentMethod = order.paymentMethod;
     const invoiceHtml = `
       <html>
         <head>
           <title>Invoice ${order.invoiceId}</title>
           <style>
             body { font-family: Arial, sans-serif; padding: 24px; color: #0F172A; }
-            .header { display: flex; justify-content: space-between; align-items: center; }
-            .logo { height: 48px; }
             h1 { font-size: 18px; margin: 0; }
             .muted { color: #64748B; font-size: 12px; }
             .section { margin-top: 16px; }
@@ -176,19 +217,13 @@ export default function Billing() {
             .summary { margin-top: 16px; }
             .summary-row { display: flex; justify-content: space-between; font-size: 12px; margin-top: 6px; }
             .total { font-weight: bold; }
-            .barcode { margin-top: 16px; }
           </style>
         </head>
         <body>
-          <div class="header">
-            <div>
-              <h1>Invoice ${order.invoiceId}</h1>
-              <div class="muted">Order #${order.id}</div>
-              <div class="muted">Date: ${order.date}</div>
-              <div class="muted">Patient: ${order.patientName}</div>
-            </div>
-            ${logoDataUrl ? `<img class="logo" src="${logoDataUrl}" />` : ''}
-          </div>
+          <h1>Invoice ${order.invoiceId}</h1>
+          <div class="muted">Order #${order.id}</div>
+          <div class="muted">Date: ${order.date}</div>
+          <div class="muted">Patient: ${order.patientName}</div>
 
           <div class="section">
             <table>
@@ -213,17 +248,10 @@ export default function Billing() {
 
           <div class="summary">
             <div class="summary-row"><span>Subtotal</span><span>${order.subtotal} EGP</span></div>
-            <div class="summary-row"><span>${discountLabel}</span><span>${order.discount} EGP</span></div>
+            <div class="summary-row"><span>Discount (${order.discountPercent ?? 0}%)</span><span>${order.discount} EGP</span></div>
             <div class="summary-row total"><span>Total</span><span>${order.total} EGP</span></div>
             <div class="summary-row"><span>Payment Method</span><span>${paymentMethod}</span></div>
           </div>
-
-          ${barcodeDataUrl ? `
-            <div class="barcode">
-              <div class="muted">Invoice Barcode</div>
-              <img src="${barcodeDataUrl}" style="width: 220px;" />
-            </div>
-          ` : ''}
         </body>
       </html>
     `;
@@ -240,8 +268,8 @@ export default function Billing() {
     <DashboardLayout title="Payments">
       <View style={styles.summaryGrid}>
         {[
-          { label: 'Invoices Today', value: '12', tone: styles.summaryTonePrimary },
-          { label: 'Paid', value: '9', tone: styles.summaryToneSuccess },
+          { label: 'Invoices Today', value: invoicesToday.toString(), tone: styles.summaryTonePrimary },
+          { label: 'Total Income This Week', value: `${totalIncomeThisWeek} EGP`, tone: styles.summaryToneSuccess },
         ].map((item) => (
           <View key={item.label} style={[styles.summaryCard, item.tone]}>
             <Text style={styles.summaryLabel}>{item.label}</Text>
@@ -332,7 +360,15 @@ export default function Billing() {
             <InfoCard title="Discount" value={`${selected.discount} EGP`} />
             <InfoCard title="Total" value={`${selected.total} EGP`} />
             <View style={styles.drawerActions}>
-              <PrimaryButton label="Close" onPress={() => setSelected(null)} />
+              <PrimaryButton
+                label="Close"
+                onPress={() => {
+                  setSelected(null);
+                  if (params.invoiceId) {
+                    router.back();
+                  }
+                }}
+              />
             </View>
           </ScrollView>
         ) : null}
@@ -341,7 +377,12 @@ export default function Billing() {
       <Modal visible={showFilters} transparent animationType="fade" onRequestClose={() => setShowFilters(false)}>
         <Pressable style={styles.modalBackdrop} onPress={() => setShowFilters(false)}>
           <Pressable style={styles.modalCard} onPress={() => null}>
-            <Text style={styles.modalTitle}>Filters</Text>
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>Filters</Text>
+              <Pressable style={styles.resetButton} onPress={resetFilters}>
+                <Text style={styles.resetButtonText}>Reset</Text>
+              </Pressable>
+            </View>
 
             <Text style={styles.sectionLabel}>Payment Method</Text>
             <View style={styles.chipRow}>
@@ -365,6 +406,27 @@ export default function Billing() {
                   style={[styles.filterChip, dateFilter === option && styles.filterChipActive]}
                 >
                   <Text style={[styles.filterText, dateFilter === option && styles.filterTextActive]}>{option}</Text>
+                </Pressable>
+              ))}
+            </View>
+
+            <Text style={styles.sectionLabel}>Insurance</Text>
+            <TextInputField
+              label="Search insurance"
+              placeholder="Type company name..."
+              value={insuranceQuery}
+              onChangeText={setInsuranceQuery}
+            />
+            <View style={styles.insuranceList}>
+              {filteredInsuranceOptions.map((option) => (
+                <Pressable
+                  key={option}
+                  onPress={() => setInsuranceFilter(option)}
+                  style={[styles.insuranceItem, insuranceFilter === option && styles.insuranceItemActive]}
+                >
+                  <Text style={[styles.insuranceText, insuranceFilter === option && styles.insuranceTextActive]}>
+                    {option}
+                  </Text>
                 </Pressable>
               ))}
             </View>
@@ -537,6 +599,7 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: 'rgba(15, 23, 42, 0.45)',
     justifyContent: 'center',
+    alignItems: 'center',
     padding: theme.spacing.lg,
   },
   modalCard: {
@@ -546,10 +609,59 @@ const styles = StyleSheet.create({
     gap: theme.spacing.md,
     borderWidth: 1,
     borderColor: theme.colors.border,
+    width: '100%',
+    maxWidth: 920,
+    maxHeight: '88%',
+  },
+  modalHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: theme.spacing.sm,
   },
   modalTitle: {
     fontFamily: theme.font.heading,
     fontSize: 18,
+    color: theme.colors.ink,
+  },
+  resetButton: {
+    paddingHorizontal: theme.spacing.sm,
+    paddingVertical: 6,
+    borderRadius: theme.radius.md,
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+    backgroundColor: theme.colors.card,
+  },
+  resetButtonText: {
+    fontFamily: theme.font.body,
+    fontSize: 12,
+    color: theme.colors.ink,
+    textTransform: 'uppercase',
+    letterSpacing: 0.8,
+  },
+  insuranceList: {
+    maxHeight: 180,
+    borderRadius: theme.radius.md,
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+    backgroundColor: theme.colors.card,
+    overflow: 'hidden',
+  },
+  insuranceItem: {
+    paddingHorizontal: theme.spacing.md,
+    paddingVertical: theme.spacing.sm,
+    borderBottomWidth: 1,
+    borderBottomColor: theme.colors.border,
+  },
+  insuranceItemActive: {
+    backgroundColor: theme.colors.accentSoft,
+  },
+  insuranceText: {
+    fontFamily: theme.font.body,
+    fontSize: 13,
+    color: theme.colors.ink,
+  },
+  insuranceTextActive: {
     color: theme.colors.ink,
   },
   sectionLabel: {

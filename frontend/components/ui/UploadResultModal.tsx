@@ -32,7 +32,8 @@ const styles = StyleSheet.create({
   backdrop: {
     flex: 1,
     backgroundColor: 'rgba(15, 23, 42, 0.4)',
-    justifyContent: 'flex-end',
+    justifyContent: 'center',
+    alignItems: 'center',
     padding: theme.spacing.lg,
   },
   card: {
@@ -40,6 +41,9 @@ const styles = StyleSheet.create({
     borderRadius: theme.radius.lg,
     padding: theme.spacing.lg,
     gap: theme.spacing.md,
+    width: '100%',
+    maxWidth: 560,
+    maxHeight: '88%',
   },
   title: {
     fontFamily: theme.font.heading,

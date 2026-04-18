@@ -276,6 +276,7 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: 'rgba(15, 23, 42, 0.45)',
     justifyContent: 'center',
+    alignItems: 'center',
     padding: theme.spacing.lg,
   },
   modalCard: {
@@ -285,6 +286,9 @@ const styles = StyleSheet.create({
     gap: theme.spacing.sm,
     borderWidth: 1,
     borderColor: theme.colors.border,
+    width: '100%',
+    maxWidth: 560,
+    maxHeight: '88%',
   },
   modalTitle: {
     fontFamily: theme.font.heading,

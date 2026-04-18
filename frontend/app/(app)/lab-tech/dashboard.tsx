@@ -166,14 +166,14 @@ function MapSvg() {
       <Circle cx="640" cy="200" r="10" fill="#EF4444" />
       <Circle cx="320" cy="360" r="10" fill="#2E9E77" />
       <Rect x="110" y="60" width="220" height="44" rx="12" fill="#FFFFFF" stroke="#DCE5F0" />
-      <SvgText x="128" y="86" fontSize="14" fill="#334155" fontFamily="SpaceMono">
+      <SvgText x="128" y="86" fontSize="14" fill="#334155" fontFamily="System">
         Axilitme Station
       </SvgText>
-      <SvgText x="128" y="102" fontSize="10" fill="#94A3B8" fontFamily="SpaceMono">
+      <SvgText x="128" y="102" fontSize="10" fill="#94A3B8" fontFamily="System">
         Live Lab Map
       </SvgText>
       <Rect x="710" y="470" width="160" height="28" rx="10" fill="#FFFFFF" opacity="0.9" />
-      <SvgText x="726" y="488" fontSize="10" fill="#94A3B8" fontFamily="SpaceMono">
+      <SvgText x="726" y="488" fontSize="10" fill="#94A3B8" fontFamily="System">
         Axilitme Lab Campus
       </SvgText>
     </Svg>
@@ -1464,7 +1464,7 @@ export default function LabTechDashboard() {
               <PrimaryButton
                 label="Scan Specimen"
                 tone="blue"
-                onPress={() => router.push('/lab-tech/test-queue' as Href)}
+                onPress={() => router.push('/lab-tech/results-dashboard' as Href)}
               />
               <PrimaryButton
                 label="Start Batch"

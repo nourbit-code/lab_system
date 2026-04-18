@@ -24,8 +24,8 @@ export const theme = {
     xl: 32,
   },
   font: {
-    heading: 'SpaceMono',
-    body: 'SpaceMono',
+    heading: 'System',
+    body: 'System',
   },
 };
 

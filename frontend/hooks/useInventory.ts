@@ -4,6 +4,7 @@ import { Platform } from 'react-native';
 type InventoryItem = {
   id: string;
   name: string;
+  description?: string;
   category: string;
   quantity: number;
   unit: string;
@@ -24,19 +25,31 @@ type StockTransaction = {
   performedBy: string;
 };
 
+type InventoryDropdownField = 'categories' | 'units' | 'suppliers';
+
+type InventoryDropdownSettings = {
+  categories: string[];
+  units: string[];
+  suppliers: string[];
+};
+
 type InventoryState = {
   items: InventoryItem[];
   transactions: StockTransaction[];
+  dropdownSettings: InventoryDropdownSettings;
   addItem: (item: Omit<InventoryItem, 'id'>) => void;
   updateItem: (id: string, patch: Partial<InventoryItem>) => void;
   addStock: (id: string, quantity: number) => void;
   consumeItems: (entries: { id: string; quantity: number }[]) => void;
+  addDropdownOption: (field: InventoryDropdownField, value: string) => void;
+  removeDropdownOption: (field: InventoryDropdownField, value: string) => void;
 };
 
 const InventoryContext = createContext<InventoryState | undefined>(undefined);
 
 const STORAGE_KEY = 'lab_inventory_items';
 const TX_KEY = 'lab_inventory_transactions';
+const SETTINGS_KEY = 'lab_inventory_dropdown_settings';
 
 const seedItems: InventoryItem[] = [
   { id: 'INV01', name: 'EDTA Tube', category: 'Consumables', quantity: 120, unit: 'pcs', minStock: 20, expiryDate: '2026-07-01', supplier: 'BioLab' },
@@ -47,18 +60,56 @@ const seedItems: InventoryItem[] = [
   { id: 'INV06', name: 'Lipid Reagent', category: 'Chemistry', quantity: 10, unit: 'kit', minStock: 2, expiryDate: '2026-06-30', supplier: 'BioLab' },
 ];
 
+const defaultDropdownSettings: InventoryDropdownSettings = {
+  categories: ['Consumables', 'Hematology', 'Chemistry', 'General'],
+  units: ['pcs', 'kit', 'box', 'ml', 'bottle'],
+  suppliers: ['BioLab', 'MedChem', 'CleanMed', 'Unknown'],
+};
+
+function normalizeOptions(options: string[]) {
+  const unique = Array.from(new Set(options.map((option) => option.trim()).filter(Boolean)));
+  return unique.sort((a, b) => a.localeCompare(b));
+}
+
+function mergeSettings(
+  base: InventoryDropdownSettings,
+  incoming: Partial<InventoryDropdownSettings>
+): InventoryDropdownSettings {
+  return {
+    categories: normalizeOptions([...(base.categories ?? []), ...(incoming.categories ?? [])]),
+    units: normalizeOptions([...(base.units ?? []), ...(incoming.units ?? [])]),
+    suppliers: normalizeOptions([...(base.suppliers ?? []), ...(incoming.suppliers ?? [])]),
+  };
+}
+
+function buildSettingsFromItems(items: InventoryItem[]): InventoryDropdownSettings {
+  return {
+    categories: normalizeOptions(items.map((item) => item.category)),
+    units: normalizeOptions(items.map((item) => item.unit)),
+    suppliers: normalizeOptions(items.map((item) => item.supplier)),
+  };
+}
+
 export function InventoryProvider({ children }: PropsWithChildren) {
   const [items, setItems] = useState<InventoryItem[]>(seedItems);
   const [transactions, setTransactions] = useState<StockTransaction[]>([]);
+  const [dropdownSettings, setDropdownSettings] = useState<InventoryDropdownSettings>(
+    mergeSettings(defaultDropdownSettings, buildSettingsFromItems(seedItems))
+  );
 
   useEffect(() => {
     if (Platform.OS === 'web') {
       const storedItems = window.localStorage.getItem(STORAGE_KEY);
       const storedTx = window.localStorage.getItem(TX_KEY);
+      const storedSettings = window.localStorage.getItem(SETTINGS_KEY);
+      let resolvedItems = seedItems;
       if (storedItems) {
         try {
           const parsed = JSON.parse(storedItems) as InventoryItem[];
-          if (Array.isArray(parsed) && parsed.length > 0) setItems(parsed);
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            setItems(parsed);
+            resolvedItems = parsed;
+          }
         } catch {
           // ignore
         }
@@ -71,6 +122,17 @@ export function InventoryProvider({ children }: PropsWithChildren) {
           // ignore
         }
       }
+      const baseSettings = mergeSettings(defaultDropdownSettings, buildSettingsFromItems(resolvedItems));
+      if (storedSettings) {
+        try {
+          const parsed = JSON.parse(storedSettings) as Partial<InventoryDropdownSettings>;
+          setDropdownSettings(mergeSettings(baseSettings, parsed));
+        } catch {
+          setDropdownSettings(baseSettings);
+        }
+      } else {
+        setDropdownSettings(baseSettings);
+      }
     }
   }, []);
 
@@ -78,12 +140,18 @@ export function InventoryProvider({ children }: PropsWithChildren) {
     if (Platform.OS === 'web') {
       window.localStorage.setItem(STORAGE_KEY, JSON.stringify(items));
       window.localStorage.setItem(TX_KEY, JSON.stringify(transactions));
+      window.localStorage.setItem(SETTINGS_KEY, JSON.stringify(dropdownSettings));
     }
-  }, [items, transactions]);
+  }, [items, transactions, dropdownSettings]);
 
   const addItem: InventoryState['addItem'] = (item) => {
     const id = `INV${(Date.now() % 10000).toString().padStart(2, '0')}`;
     setItems((prev) => [{ id, ...item }, ...prev]);
+    setDropdownSettings((prev) => mergeSettings(prev, {
+      categories: [item.category],
+      units: [item.unit],
+      suppliers: [item.supplier],
+    }));
   };
 
   const updateItem: InventoryState['updateItem'] = (id, patch) => {
@@ -139,9 +207,39 @@ export function InventoryProvider({ children }: PropsWithChildren) {
     }
   };
 
+  const addDropdownOption: InventoryState['addDropdownOption'] = (field, value) => {
+    const trimmed = value.trim();
+    if (!trimmed) return;
+    setDropdownSettings((prev) => {
+      const exists = prev[field].some((option) => option.toLowerCase() === trimmed.toLowerCase());
+      if (exists) return prev;
+      return {
+        ...prev,
+        [field]: normalizeOptions([...prev[field], trimmed]),
+      };
+    });
+  };
+
+  const removeDropdownOption: InventoryState['removeDropdownOption'] = (field, value) => {
+    setDropdownSettings((prev) => ({
+      ...prev,
+      [field]: prev[field].filter((option) => option !== value),
+    }));
+  };
+
   const value = useMemo(
-    () => ({ items, transactions, addItem, updateItem, addStock, consumeItems }),
-    [items, transactions]
+    () => ({
+      items,
+      transactions,
+      dropdownSettings,
+      addItem,
+      updateItem,
+      addStock,
+      consumeItems,
+      addDropdownOption,
+      removeDropdownOption,
+    }),
+    [items, transactions, dropdownSettings]
   );
 
   return React.createElement(InventoryContext.Provider, { value }, children);
@@ -153,4 +251,4 @@ export function useInventory() {
   return ctx;
 }
 
-export type { InventoryItem, StockTransaction };
+export type { InventoryItem, StockTransaction, InventoryDropdownField, InventoryDropdownSettings };

@@ -9,12 +9,13 @@ type DashboardLayoutProps = PropsWithChildren<{
   title: string;
   subtitle?: string;
   headerAction?: ReactNode;
+  fullWidth?: boolean;
 }>;
 
-export function DashboardLayout({ title, subtitle, headerAction, children }: DashboardLayoutProps) {
+export function DashboardLayout({ title, subtitle, headerAction, fullWidth = false, children }: DashboardLayoutProps) {
   return (
     <SafeAreaView style={styles.safe}>
-      <ScrollView contentContainerStyle={styles.container} style={styles.scroll}>
+      <ScrollView contentContainerStyle={[styles.container, fullWidth && styles.containerFull]} style={styles.scroll}>
         <PageHeader title={title} subtitle={subtitle} action={headerAction} />
         <View style={styles.content}>{children}</View>
       </ScrollView>
@@ -36,6 +37,13 @@ const styles = StyleSheet.create({
     width: '100%',
     maxWidth: 1200,
     alignSelf: 'center',
+  },
+  containerFull: {
+    maxWidth: '100%',
+    alignSelf: 'stretch',
+    paddingHorizontal: 0,
+    paddingTop: theme.spacing.lg,
+    paddingBottom: theme.spacing.xl,
   },
   content: {
     gap: theme.spacing.lg,

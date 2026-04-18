@@ -1,4 +1,4 @@
-import { StyleSheet, Text, TextInput, View } from 'react-native';
+import { StyleSheet, Text, TextInput, View, type TextInputProps } from 'react-native';
 
 import { theme } from '@/constants/theme';
 
@@ -9,6 +9,7 @@ type TextInputFieldProps = {
   onChangeText?: (text: string) => void;
   secureTextEntry?: boolean;
   editable?: boolean;
+  keyboardType?: TextInputProps['keyboardType'];
 };
 
 export function TextInputField({
@@ -18,6 +19,7 @@ export function TextInputField({
   onChangeText,
   secureTextEntry,
   editable = true,
+  keyboardType,
 }: TextInputFieldProps) {
   return (
     <View style={styles.wrapper}>
@@ -29,6 +31,7 @@ export function TextInputField({
         onChangeText={onChangeText}
         secureTextEntry={secureTextEntry}
         editable={editable}
+        keyboardType={keyboardType}
         style={styles.input}
       />
     </View>

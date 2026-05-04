@@ -21,7 +21,8 @@ type SortBy = 'Expiry (Soonest)' | 'Quantity (Low to High)' | 'Name (A-Z)';
 const STATUS_OPTIONS: InventoryStatus[] = ['All', 'OK', 'Low', 'Expiring', 'Expired'];
 const SORT_OPTIONS: SortBy[] = ['Expiry (Soonest)', 'Quantity (Low to High)', 'Name (A-Z)'];
 
-function getStatus(quantity: number, minStock: number, expiry: string) {
+function getStatus(quantity: number, minStock: number, expiry: string, isBlocked?: boolean) {
+  if (isBlocked) return 'Expired';
   const now = new Date();
   const exp = new Date(expiry);
   if (exp < now) return 'Expired';
@@ -138,7 +139,7 @@ export default function InventoryItems() {
   const filteredItems = useMemo(() => {
     const query = search.trim().toLowerCase();
     const filtered = items.filter((item) => {
-      const status = getStatus(item.quantity, item.minStock, item.expiryDate);
+      const status = getStatus(item.quantity, item.minStock, item.expiryDate, item.isBlocked);
       if (categoryFilter !== 'All' && item.category !== categoryFilter) return false;
       if (statusFilter !== 'All' && status !== statusFilter) return false;
       if (!query) return true;
@@ -263,7 +264,8 @@ export default function InventoryItems() {
         columnWidths={[80, 160, 130, 65, 65, 70, 110, 120, 120, 200]}
         rows={filteredItems.map((item) => {
           const status = getStatus(item.quantity, item.minStock, item.expiryDate);
-          const badgeStyles = getBadgeStyles(status);
+          const normalizedStatus = getStatus(item.quantity, item.minStock, item.expiryDate, item.isBlocked);
+          const badgeStyles = getBadgeStyles(normalizedStatus);
           return [
             item.id,
             item.name,

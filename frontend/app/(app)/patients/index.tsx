@@ -9,6 +9,7 @@ import { PrimaryButton } from '@/components/ui/PrimaryButton';
 import { theme } from '@/constants/theme';
 import { usePatients, Patient } from '@/hooks/usePatients';
 import { useAuth } from '@/hooks/useAuth';
+import { useOrders } from '@/hooks/useOrders';
 
 const accent = theme.colors.accent;
 const accentSoft = theme.colors.accentSoft;
@@ -18,8 +19,23 @@ export default function PatientsHistory() {
   const router = useRouter();
   const { role } = useAuth();
   const { patients } = usePatients();
+  const { orders } = useOrders();
   const [search, setSearch] = useState('');
   const [selected, setSelected] = useState<Patient | null>(null);
+
+  const latestServiceByPatientId = useMemo(() => {
+    const map = new Map<string, { lastTest: string; lastVisitDate: string }>();
+    const sorted = [...orders].sort((a, b) => b.date.localeCompare(a.date));
+    for (const order of sorted) {
+      if (map.has(order.patientId)) continue;
+      const names = order.tests.map((test) => test.name).filter(Boolean);
+      map.set(order.patientId, {
+        lastTest: names.length > 0 ? names.join(', ') : 'N/A',
+        lastVisitDate: order.date || 'N/A',
+      });
+    }
+    return map;
+  }, [orders]);
 
   const filtered = useMemo(() => {
     const query = search.trim().toLowerCase();
@@ -50,6 +66,9 @@ export default function PatientsHistory() {
           <View style={styles.list}>
             {filtered.map((patient) => {
               const isSelected = selected?.id === patient.id;
+              const latest = latestServiceByPatientId.get(patient.id);
+              const displayLastTest = latest?.lastTest ?? patient.lastTest ?? 'N/A';
+              const displayLastVisitDate = latest?.lastVisitDate ?? patient.lastVisitDate ?? 'N/A';
               return (
                 <Pressable
                   key={patient.id}
@@ -63,8 +82,8 @@ export default function PatientsHistory() {
                   <View style={styles.patientRow}>
                     <View style={styles.patientMeta}>
                       <Text style={styles.patientName}>{patient.name}</Text>
-                      <Text style={styles.patientSub}>Last Service: {patient.lastTest}</Text>
-                      <Text style={styles.patientSub}>Last Visit: {patient.lastVisitDate}</Text>
+                      <Text style={styles.patientSub}>Last Service: {displayLastTest}</Text>
+                      <Text style={styles.patientSub}>Last Visit: {displayLastVisitDate}</Text>
                     </View>
                     <View style={styles.cardActions}>
                       {role === 'lab-tech' ? (
@@ -96,6 +115,11 @@ export default function PatientsHistory() {
 
         <Card style={styles.detailCard}>
           {selected ? (
+            (() => {
+              const latest = latestServiceByPatientId.get(selected.id);
+              const displayLastTest = latest?.lastTest ?? selected.lastTest ?? 'N/A';
+              const displayLastVisitDate = latest?.lastVisitDate ?? selected.lastVisitDate ?? 'N/A';
+              return (
             <View style={styles.detailContent}>
               <View style={styles.detailHeader}>
                 <View style={styles.avatar}>
@@ -122,11 +146,11 @@ export default function PatientsHistory() {
                 </View>
                 <View style={styles.detailItem}>
                   <Text style={styles.detailLabel}>Last Service</Text>
-                  <Text style={styles.detailValue}>{selected.lastTest}</Text>
+                  <Text style={styles.detailValue}>{displayLastTest}</Text>
                 </View>
                 <View style={styles.detailItem}>
                   <Text style={styles.detailLabel}>Last Visit</Text>
-                  <Text style={styles.detailValue}>{selected.lastVisitDate}</Text>
+                  <Text style={styles.detailValue}>{displayLastVisitDate}</Text>
                 </View>
               </View>
 
@@ -140,6 +164,8 @@ export default function PatientsHistory() {
                 />
               </View>
             </View>
+              );
+            })()
           ) : (
             <View style={styles.emptyState}>
               <Text style={styles.emptyTitle}>Select a patient</Text>

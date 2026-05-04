@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Alert, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useLocalSearchParams, useRouter, type Href } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 
@@ -10,8 +10,19 @@ import { PrimaryButton } from '@/components/ui/PrimaryButton';
 import { SelectField } from '@/components/ui/SelectField';
 import { TextInputField } from '@/components/ui/TextInputField';
 import { theme } from '@/constants/theme';
+import { useAuth } from '@/hooks/useAuth';
+import { useInventory } from '@/hooks/useInventory';
 import { useOrders, type Order } from '@/hooks/useOrders';
 import { usePatients } from '@/hooks/usePatients';
+import {
+  allocateConsumption,
+  buildConsumptionRowsFromTests,
+  getAvailableQuantity,
+  markOrderConsumptionApplied,
+  wasOrderConsumptionApplied,
+  writeOrderConsumptionDraft,
+  type ConsumptionTemplateRow,
+} from '@/utils/inventoryConsumption';
 
 const analyzerOptions = ['Cobas c 311', 'Sysmex XN-1000', 'Roche e601'] as const;
 const workflowSteps = [
@@ -67,10 +78,14 @@ function StatusPill({ label }: { label: string }) {
 export default function LabTestRun() {
   const params = useLocalSearchParams<{ orderId?: string }>();
   const router = useRouter();
+  const { currentUser } = useAuth();
   const { orders, updateOrderStatus } = useOrders();
   const { patients } = usePatients();
+  const { items, consumptionTemplates, consumeItems } = useInventory();
   const [runStatus, setRunStatus] = useState<RunStatus>('Ready');
-  const [selectedAnalyzer, setSelectedAnalyzer] = useState(analyzerOptions[0]);
+  const [selectedAnalyzer, setSelectedAnalyzer] = useState<(typeof analyzerOptions)[number]>(analyzerOptions[0]);
+  const [consumptionRows, setConsumptionRows] = useState<ConsumptionTemplateRow[]>([]);
+  const [hasManualConsumptionEdit, setHasManualConsumptionEdit] = useState(false);
   const [specimenDetails, setSpecimenDetails] = useState<SpecimenDetails | null>(null);
   const [qcState, setQcState] = useState<Record<string, boolean>>({
     calibration: true,
@@ -87,7 +102,7 @@ export default function LabTestRun() {
     () => patients.find((patient) => patient.id === order?.patientId),
     [patients, order?.patientId],
   );
-  const labTests = pickLabTests(order);
+  const labTests = useMemo(() => pickLabTests(order), [order?.tests]);
   const patientName = order?.patientName ?? 'Unknown Patient';
   const orderId = order?.id ?? params.orderId ?? 'Unknown';
   const patientId = order?.patientId ?? '—';
@@ -96,6 +111,27 @@ export default function LabTestRun() {
   const sampleTypes = labTests.length
     ? Array.from(new Set(labTests.map((test) => test.sample))).join(', ')
     : '—';
+  const stockItemNames = useMemo(
+    () => Array.from(new Set(items.map((item) => item.name.trim()).filter(Boolean))).sort((a, b) => a.localeCompare(b)),
+    [items]
+  );
+  const autoConsumptionRows = useMemo(
+    () => buildConsumptionRowsFromTests(labTests, consumptionTemplates),
+    [labTests, consumptionTemplates]
+  );
+  const shortages = useMemo(
+    () =>
+      consumptionRows
+        .filter((row) => Number(row.quantity) > 0)
+        .map((row) => {
+          const required = Number(row.quantity);
+          const available = getAvailableQuantity(row.itemName, items);
+          const missing = Math.max(0, required - available);
+          return { ...row, required, available, missing };
+        })
+        .filter((row) => row.missing > 0),
+    [consumptionRows, items]
+  );
 
   useEffect(() => {
     if (Platform.OS !== 'web') return;
@@ -132,14 +168,47 @@ export default function LabTestRun() {
     updateOrderStatus(order.id, 'In Progress');
   }, [order?.id, order?.status, updateOrderStatus]);
 
+  useEffect(() => {
+    if (hasManualConsumptionEdit) return;
+    setConsumptionRows(autoConsumptionRows);
+  }, [autoConsumptionRows, hasManualConsumptionEdit]);
+
+  useEffect(() => {
+    if (!order?.id) return;
+    writeOrderConsumptionDraft(
+      order.id,
+      consumptionRows.filter((row) => row.itemName.trim() && Number(row.quantity) > 0)
+    );
+  }, [order?.id, consumptionRows]);
+
   const handleStartRun = () => {
     setRunStatus('Running');
   };
 
   const handleMarkCompleted = () => {
     if (!order?.id) return;
+    if (!wasOrderConsumptionApplied(order.id)) {
+      const requestedRows = consumptionRows
+        .map((row) => ({ itemName: row.itemName.trim(), quantity: Number(row.quantity) }))
+        .filter((row) => row.itemName && Number.isFinite(row.quantity) && row.quantity > 0);
+      const plan = allocateConsumption(requestedRows, items);
+      if (plan.shortages.length) {
+        const details = plan.shortages
+          .map((shortage) => `${shortage.itemName}: need ${shortage.required}, available ${shortage.available}`)
+          .join('\n');
+        Alert.alert('Insufficient stock', details);
+        return;
+      }
+      if (plan.entries.length) {
+        consumeItems(plan.entries);
+      }
+      markOrderConsumptionApplied(order.id);
+    }
     setRunStatus('Completed');
-    updateOrderStatus(order.id, 'Completed');
+    updateOrderStatus(order.id, 'Completed', {
+      completedByTechName: currentUser?.name,
+      completedByTechUserId: currentUser?.id,
+    });
   };
 
   const handleOpenResults = () => {
@@ -209,6 +278,91 @@ export default function LabTestRun() {
                     </Pressable>
                   );
                 })}
+              </View>
+            </View>
+          </View>
+
+          <View style={styles.panelCard}>
+            <Text style={styles.panelTitle}>Consumption Summary</Text>
+            <Text style={styles.workflowHint}>
+              Auto-calculated from test templates. You can edit quantities or add extra items before completion.
+            </Text>
+            {shortages.length ? (
+              <View style={styles.shortageBox}>
+                <Text style={styles.shortageTitle}>Low stock warning</Text>
+                {shortages.map((row) => (
+                  <Text key={`short-${row.itemName}`} style={styles.shortageText}>
+                    {`${row.itemName}: required ${row.required}, available ${row.available}`}
+                  </Text>
+                ))}
+              </View>
+            ) : null}
+            <View style={styles.panelGrid}>
+              {consumptionRows.map((row, index) => (
+                <View key={`cons-${index}`} style={styles.consumptionRow}>
+                  <View style={styles.consumptionField}>
+                    <SelectField
+                      label="Item"
+                      value={row.itemName || 'Select item'}
+                      onPress={() => {
+                        if (!stockItemNames.length) return;
+                        const currentIndex = Math.max(stockItemNames.indexOf(row.itemName), 0);
+                        const nextIndex = (currentIndex + 1) % stockItemNames.length;
+                        setHasManualConsumptionEdit(true);
+                        setConsumptionRows((prev) =>
+                          prev.map((entry, idx) =>
+                            idx === index ? { ...entry, itemName: stockItemNames[nextIndex] } : entry
+                          )
+                        );
+                      }}
+                    />
+                  </View>
+                  <View style={styles.qtyField}>
+                    <TextInputField
+                      label="Qty"
+                      value={String(row.quantity)}
+                      keyboardType="number-pad"
+                      onChangeText={(value) => {
+                        setHasManualConsumptionEdit(true);
+                        setConsumptionRows((prev) =>
+                          prev.map((entry, idx) =>
+                            idx === index ? { ...entry, quantity: Number(value.replace(/[^0-9]/g, '') || '0') } : entry
+                          )
+                        );
+                      }}
+                    />
+                  </View>
+                  <Pressable
+                    style={styles.inlineRemoveButton}
+                    onPress={() => {
+                      setHasManualConsumptionEdit(true);
+                      setConsumptionRows((prev) => prev.filter((_, idx) => idx !== index));
+                    }}
+                  >
+                    <Text style={styles.inlineRemoveText}>Remove</Text>
+                  </Pressable>
+                </View>
+              ))}
+              {!consumptionRows.length ? <Text style={styles.workflowHint}>No template set for these tests yet.</Text> : null}
+              <View style={styles.consumptionActions}>
+                <Pressable
+                  style={styles.secondaryButton}
+                  onPress={() => {
+                    setHasManualConsumptionEdit(true);
+                    setConsumptionRows((prev) => [...prev, { itemName: stockItemNames[0] ?? '', quantity: 1 }]);
+                  }}
+                >
+                  <Text style={styles.secondaryButtonText}>Add Extra Item</Text>
+                </Pressable>
+                <Pressable
+                  style={styles.ghostButton}
+                  onPress={() => {
+                    setHasManualConsumptionEdit(false);
+                    setConsumptionRows(autoConsumptionRows);
+                  }}
+                >
+                  <Text style={styles.ghostButtonText}>Reset To Template</Text>
+                </Pressable>
               </View>
             </View>
           </View>
@@ -386,6 +540,56 @@ const styles = StyleSheet.create({
   panelGrid: {
     gap: theme.spacing.sm,
   },
+  shortageBox: {
+    borderWidth: 1,
+    borderColor: '#FCA5A5',
+    borderRadius: theme.radius.sm,
+    backgroundColor: '#FEF2F2',
+    padding: theme.spacing.sm,
+    gap: 4,
+  },
+  shortageTitle: {
+    fontFamily: theme.font.heading,
+    fontSize: 12,
+    color: '#991B1B',
+    textTransform: 'uppercase',
+    letterSpacing: 0.6,
+  },
+  shortageText: {
+    fontFamily: theme.font.body,
+    fontSize: 12,
+    color: '#B91C1C',
+  },
+  consumptionRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-end',
+    gap: theme.spacing.sm,
+  },
+  consumptionField: {
+    flex: 1,
+  },
+  qtyField: {
+    width: 110,
+  },
+  inlineRemoveButton: {
+    paddingHorizontal: 8,
+    paddingVertical: 6,
+    borderRadius: theme.radius.sm,
+    backgroundColor: '#FEE2E2',
+    borderWidth: 1,
+    borderColor: '#FCA5A5',
+    marginBottom: 3,
+  },
+  inlineRemoveText: {
+    fontFamily: theme.font.body,
+    fontSize: 12,
+    color: '#991B1B',
+  },
+  consumptionActions: {
+    flexDirection: 'row',
+    gap: theme.spacing.sm,
+    flexWrap: 'wrap',
+  },
   qcList: {
     gap: theme.spacing.sm,
   },
@@ -491,3 +695,4 @@ const styles = StyleSheet.create({
     marginTop: theme.spacing.xs,
   },
 });
+

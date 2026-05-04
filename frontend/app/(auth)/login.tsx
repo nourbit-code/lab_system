@@ -21,11 +21,24 @@ const roleLabels: Record<Role, string> = {
 
 export default function LoginScreen() {
   const router = useRouter();
-  const { login } = useAuth();
+  const { loginWithCredentials } = useAuth();
   const [role, setRole] = useState<Role>('receptionist');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [error, setError] = useState('');
+  const [submitting, setSubmitting] = useState(false);
 
-  const handleSignIn = () => {
-    login(role);
+  const handleSignIn = async () => {
+    if (submitting) return;
+    setSubmitting(true);
+    setError('');
+    const result = await loginWithCredentials(email, password, role);
+    if (!result.ok) {
+      setError(result.error);
+      setSubmitting(false);
+      return;
+    }
+    setError('');
     router.replace(roleHomes[role] as Href);
   };
 
@@ -42,15 +55,32 @@ export default function LoginScreen() {
       </View>
 
       <View style={styles.formStack}>
-        <TextInputField label="Email" placeholder="you@clinic.com" />
-        <PasswordField />
+        <TextInputField
+          label="Email"
+          placeholder="you@clinic.com"
+          value={email}
+          onChangeText={(value) => {
+            setEmail(value);
+            if (error) setError('');
+          }}
+        />
+        <PasswordField
+          value={password}
+          onChangeText={(value) => {
+            setPassword(value);
+            if (error) setError('');
+          }}
+        />
       </View>
 
       <View style={styles.roles}>
         {Object.entries(roleLabels).map(([value, label]) => (
           <Pressable
             key={value}
-            onPress={() => setRole(value as Role)}
+            onPress={() => {
+              setRole(value as Role);
+              if (error) setError('');
+            }}
             style={[styles.rolePill, role === value && styles.roleActive]}
           >
             <Text style={[styles.roleText, role === value && styles.roleTextActive]}>{label}</Text>
@@ -59,10 +89,8 @@ export default function LoginScreen() {
       </View>
 
       <View style={styles.actions}>
-        <PrimaryButton label="Sign In" onPress={handleSignIn} />
-        <Pressable>
-          <Text style={styles.helperLink}>Forgot password?</Text>
-        </Pressable>
+        <PrimaryButton label={submitting ? 'Signing In...' : 'Sign In'} onPress={handleSignIn} disabled={submitting} />
+        {error ? <Text style={styles.errorText}>{error}</Text> : null}
       </View>
     </AuthLayout>
   );
@@ -141,9 +169,9 @@ const styles = StyleSheet.create({
   roleTextActive: {
     color: '#166534',
   },
-  helperLink: {
+  errorText: {
     fontFamily: theme.font.body,
     fontSize: 12,
-    color: theme.colors.slate,
+    color: '#B91C1C',
   },
 });

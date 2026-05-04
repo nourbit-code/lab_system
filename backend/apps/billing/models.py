@@ -40,3 +40,13 @@ class Payment(models.Model):
 
     def __str__(self) -> str:
         return f"Payment {self.id} - {self.amount}"
+
+
+class InsuranceProvider(models.Model):
+    name = models.CharField(max_length=120, unique=True)
+    discount_percent = models.DecimalField(max_digits=5, decimal_places=2, default=0)
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    def __str__(self) -> str:
+        return self.name

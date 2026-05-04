@@ -10,6 +10,7 @@ import { InsuranceSettingsProvider } from '@/hooks/useInsuranceSettings';
 import { PatientsProvider } from '@/hooks/usePatients';
 import { OrdersProvider } from '@/hooks/useOrders';
 import { InventoryProvider } from '@/hooks/useInventory';
+import { InventoryPurchaseOrdersProvider } from '@/hooks/useInventoryPurchaseOrders';
 
 export { ErrorBoundary } from 'expo-router';
 
@@ -37,10 +38,12 @@ function RootLayoutNav() {
           <PatientsProvider>
             <OrdersProvider>
               <InventoryProvider>
-                <Stack>
-                  <Stack.Screen name="(auth)" options={{ headerShown: false }} />
-                  <Stack.Screen name="(app)" options={{ headerShown: false }} />
-                </Stack>
+                <InventoryPurchaseOrdersProvider>
+                  <Stack>
+                    <Stack.Screen name="(auth)" options={{ headerShown: false }} />
+                    <Stack.Screen name="(app)" options={{ headerShown: false }} />
+                  </Stack>
+                </InventoryPurchaseOrdersProvider>
               </InventoryProvider>
             </OrdersProvider>
           </PatientsProvider>

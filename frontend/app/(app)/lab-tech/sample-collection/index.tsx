@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { StyleSheet, View, Text, Pressable, Modal, Platform, ScrollView, TextInput } from 'react-native';
-import { useLocalSearchParams, useRouter } from 'expo-router';
+import { useLocalSearchParams, useRouter, type Href } from 'expo-router';
 import bwipjs from 'bwip-js';
 
 import { DashboardLayout } from '@/components/layouts/DashboardLayout';
@@ -10,10 +10,17 @@ import { TextInputField } from '@/components/ui/TextInputField';
 import { PrimaryButton } from '@/components/ui/PrimaryButton';
 import { StatusBadge } from '@/components/ui/StatusBadge';
 import { theme } from '@/constants/theme';
+import { useAuth } from '@/hooks/useAuth';
+import { useInventory } from '@/hooks/useInventory';
 import { useOrders, Order } from '@/hooks/useOrders';
 import { usePatients } from '@/hooks/usePatients';
+import {
+  buildConsumptionRowsFromTests,
+  getAvailableQuantity,
+  writeOrderConsumptionDraft,
+  type ConsumptionTemplateRow,
+} from '@/utils/inventoryConsumption';
 
-const priorities = ['Routine', 'Urgent', 'STAT'] as const;
 const specimenTypes = ['Whole Blood', 'Serum', 'Plasma', 'Urine', 'Swab'] as const;
 const collectionSites = [
   'Left Arm',
@@ -49,7 +56,6 @@ const collectionMethods = [
 ] as const;
 const conditionOptions = ['Normal', 'Hemolyzed', 'Insufficient', 'Contaminated', 'Clotted'] as const;
 const labSections = ['Hematology', 'Chemistry', 'Microbiology', 'Pathology'] as const;
-const storageTemps = ['Room Temp', 'Refrigerated', 'Frozen'] as const;
 const tubeColors = [
   'Purple/Lavender (EDTA)',
   'Light Blue (Citrate)',
@@ -69,6 +75,15 @@ const tubeColors = [
 type Option = string;
 const SPECIMEN_STORAGE_KEY = 'lab_specimen_by_order';
 const SAMPLES_KEY = 'lab_samples_by_order';
+const HISTORY_SOURCE_OPTIONS = ['Pulled from EMR', 'EMR + Addendum'] as const;
+
+function mergeHistory(base?: string, addendum?: string, withAddendum?: boolean) {
+  const baseText = (base ?? '').trim();
+  const extra = (addendum ?? '').trim();
+  if (!withAddendum || !extra) return baseText || 'None reported';
+  if (!baseText || baseText.toLowerCase() === 'none reported') return extra;
+  return `${baseText}; ${extra}`;
+}
 
 function generateBarcodeData(text: string) {
   try {
@@ -169,18 +184,32 @@ function OptionPickerModal({ visible, title, options, selected, onClose, onSelec
 
 export default function SampleCollection() {
   const router = useRouter();
+  const { currentUser } = useAuth();
   const { updateOrderStatus, orders } = useOrders();
+  const { items, consumptionTemplates } = useInventory();
   const { patients } = usePatients();
   const params = useLocalSearchParams<{ orderId?: string; testId?: string; patient?: string }>();
 
   const activeOrder = orders.find((order) => order.id === params.orderId) as Order | undefined;
   const patientRecord = patients.find((patient) => patient.id === activeOrder?.patientId);
+  const orderMedicalHistory = activeOrder?.medicalHistorySnapshot;
   const orderId = params.orderId ?? activeOrder?.id ?? '1042';
   const patientName = params.patient ?? activeOrder?.patientName ?? 'Ahmed Hassan';
   const patientId = activeOrder?.patientId ?? 'P-2041';
   const tests = activeOrder?.tests?.map((t) => t.name).join(', ') ?? 'CBC';
   const orderDate = activeOrder?.date ?? '2026-03-17';
-  const priority = priorities[0];
+  const nonImagingTests = useMemo(
+    () => (activeOrder?.tests ?? []).filter((test) => test.sample !== 'Imaging'),
+    [activeOrder?.tests]
+  );
+  const stockItemNames = useMemo(
+    () => Array.from(new Set(items.map((item) => item.name.trim()).filter(Boolean))).sort((a, b) => a.localeCompare(b)),
+    [items]
+  );
+  const autoConsumptionRows = useMemo(
+    () => buildConsumptionRowsFromTests(nonImagingTests, consumptionTemplates),
+    [nonImagingTests, consumptionTemplates]
+  );
 
   const [specimenType, setSpecimenType] = useState<Option>('Whole Blood');
   const [collectionSite, setCollectionSite] = useState<Option>('Left Arm');
@@ -190,10 +219,18 @@ export default function SampleCollection() {
   const [condition, setCondition] = useState<Option>('Normal');
   const [conditionNotes, setConditionNotes] = useState('');
   const [labSection, setLabSection] = useState<Option>('Hematology');
-  const [storageTemp, setStorageTemp] = useState<Option>('Room Temp');
+  const [storageTemp] = useState<Option>('Room Temp');
+  const [historySourceMode, setHistorySourceMode] = useState<(typeof HISTORY_SOURCE_OPTIONS)[number]>(
+    HISTORY_SOURCE_OPTIONS[0]
+  );
+  const [allergiesAddendum, setAllergiesAddendum] = useState('');
+  const [conditionsAddendum, setConditionsAddendum] = useState('');
+  const [medicationsAddendum, setMedicationsAddendum] = useState('');
   const [tubeColor, setTubeColor] = useState<Option>('Purple (EDTA)');
   const [fastingHours, setFastingHours] = useState('8');
   const [showTubePicker, setShowTubePicker] = useState(false);
+  const [consumptionRows, setConsumptionRows] = useState<ConsumptionTemplateRow[]>([]);
+  const [hasManualConsumptionEdit, setHasManualConsumptionEdit] = useState(false);
   const [samples, setSamples] = useState<Array<{
     id: string;
     barcodeId: string;
@@ -215,7 +252,22 @@ export default function SampleCollection() {
   const [showSitePicker, setShowSitePicker] = useState(false);
   const [showMethodPicker, setShowMethodPicker] = useState(false);
   const [showSectionPicker, setShowSectionPicker] = useState(false);
-  const [showStoragePicker, setShowStoragePicker] = useState(false);
+  const [showConsumptionItemPicker, setShowConsumptionItemPicker] = useState(false);
+  const [activeConsumptionRow, setActiveConsumptionRow] = useState<number | null>(null);
+  const shortages = useMemo(
+    () =>
+      consumptionRows
+        .filter((row) => Number(row.quantity) > 0)
+        .map((row) => {
+          const required = Number(row.quantity);
+          const available = getAvailableQuantity(row.itemName, items);
+          const missing = Math.max(0, required - available);
+          return { ...row, required, available, missing };
+        })
+        .filter((row) => row.missing > 0),
+    [consumptionRows, items]
+  );
+  const withHistoryAddendum = historySourceMode === 'EMR + Addendum';
 
   const collectedAt = useMemo(() => new Date().toLocaleString(), []);
   const nextSampleIndex = samples.length + 1;
@@ -234,6 +286,19 @@ export default function SampleCollection() {
       // ignore
     }
   }, [orderId]);
+
+  useEffect(() => {
+    if (hasManualConsumptionEdit) return;
+    setConsumptionRows(autoConsumptionRows);
+  }, [autoConsumptionRows, hasManualConsumptionEdit]);
+
+  useEffect(() => {
+    if (!orderId) return;
+    writeOrderConsumptionDraft(
+      orderId,
+      consumptionRows.filter((row) => row.itemName.trim() && Number(row.quantity) > 0)
+    );
+  }, [orderId, consumptionRows]);
 
   const persistSpecimen = () => {
     if (!orderId) return;
@@ -316,14 +381,9 @@ export default function SampleCollection() {
     persistSpecimen();
     persistSamples(samples);
     updateOrderStatus(orderId, 'In Progress');
-    router.push({
-      pathname: `/lab-tech/test-selection/${orderId}`,
-      params: {
-        orderId,
-        testId: params.testId ?? activeOrder?.tests[0]?.id,
-        patient: patientName,
-      },
-    });
+    const testId = params.testId ?? activeOrder?.tests[0]?.id ?? '';
+    const nextPath = `/lab-tech/test-selection/${encodeURIComponent(orderId)}?testId=${encodeURIComponent(testId)}&patient=${encodeURIComponent(patientName)}`;
+    router.push(nextPath as Href);
   };
 
   return (
@@ -354,14 +414,6 @@ export default function SampleCollection() {
                 <Text style={styles.infoValue}>{tests}</Text>
               </View>
               <View style={styles.infoBlock}>
-                <Text style={styles.infoLabel}>Doctor</Text>
-                <Text style={styles.infoValue}>Dr Ali</Text>
-              </View>
-              <View style={styles.infoBlock}>
-                <Text style={styles.infoLabel}>Priority</Text>
-                <Text style={styles.infoValue}>{priority}</Text>
-              </View>
-              <View style={styles.infoBlock}>
                 <Text style={styles.infoLabel}>Order Date</Text>
                 <Text style={styles.infoValue}>{orderDate}</Text>
               </View>
@@ -370,46 +422,124 @@ export default function SampleCollection() {
 
           <FormCard>
             <Text style={styles.sectionTitle}>Medical History Summary</Text>
+            <View style={styles.historyModeRow}>
+              {HISTORY_SOURCE_OPTIONS.map((option) => {
+                const active = historySourceMode === option;
+                return (
+                  <Pressable
+                    key={option}
+                    style={[styles.historyModeChip, active && styles.historyModeChipActive]}
+                    onPress={() => setHistorySourceMode(option)}
+                  >
+                    <Text style={[styles.historyModeChipText, active && styles.historyModeChipTextActive]}>{option}</Text>
+                  </Pressable>
+                );
+              })}
+            </View>
             <View style={styles.infoGrid}>
               <View style={styles.infoBlock}>
                 <Text style={styles.infoLabel}>Allergies</Text>
-                <Text style={styles.infoValue}>{patientRecord?.medicalHistory?.allergies ?? 'None reported'}</Text>
+                <Text style={styles.infoValue}>
+                  {mergeHistory(
+                    orderMedicalHistory?.allergies ?? patientRecord?.medicalHistory?.allergies,
+                    allergiesAddendum,
+                    withHistoryAddendum
+                  )}
+                </Text>
               </View>
               <View style={styles.infoBlock}>
                 <Text style={styles.infoLabel}>Chronic Conditions</Text>
-                <Text style={styles.infoValue}>{patientRecord?.medicalHistory?.chronicConditions ?? 'None reported'}</Text>
+                <Text style={styles.infoValue}>
+                  {mergeHistory(
+                    orderMedicalHistory?.chronicConditions ?? patientRecord?.medicalHistory?.chronicConditions,
+                    conditionsAddendum,
+                    withHistoryAddendum
+                  )}
+                </Text>
               </View>
               <View style={styles.infoBlock}>
                 <Text style={styles.infoLabel}>Current Medications</Text>
-                <Text style={styles.infoValue}>{patientRecord?.medicalHistory?.currentMedications ?? 'None reported'}</Text>
-              </View>
-              <View style={styles.infoBlockFull}>
-                <Text style={styles.infoLabel}>Previous Surgeries</Text>
-                <Text style={styles.infoValue}>{patientRecord?.medicalHistory?.previousSurgeries ?? 'None reported'}</Text>
+                <Text style={styles.infoValue}>
+                  {mergeHistory(
+                    orderMedicalHistory?.currentMedications ?? patientRecord?.medicalHistory?.currentMedications,
+                    medicationsAddendum,
+                    withHistoryAddendum
+                  )}
+                </Text>
               </View>
             </View>
+            {withHistoryAddendum ? (
+              <View style={styles.addendumGrid}>
+                <View style={styles.formCell}>
+                  <TextInputField
+                    label="Allergies Addendum"
+                    value={allergiesAddendum}
+                    onChangeText={setAllergiesAddendum}
+                    placeholder="Add extra details"
+                  />
+                </View>
+                <View style={styles.formCell}>
+                  <TextInputField
+                    label="Conditions Addendum"
+                    value={conditionsAddendum}
+                    onChangeText={setConditionsAddendum}
+                    placeholder="Add extra details"
+                  />
+                </View>
+                <View style={styles.formCell}>
+                  <TextInputField
+                    label="Medications Addendum"
+                    value={medicationsAddendum}
+                    onChangeText={setMedicationsAddendum}
+                    placeholder="Add extra details"
+                  />
+                </View>
+              </View>
+            ) : null}
           </FormCard>
 
           <FormCard>
             <Text style={styles.sectionTitle}>Test Details</Text>
             <View style={styles.detailGrid}>
-              <TextInputField label="Test Name" value={tests} editable={false} />
-              <TextInputField label="Specimen Type" value={specimenType} editable={false} />
-              <TextInputField label="Required Volume" value="3 ml" editable={false} />
-              <TextInputField label="Container Type" value="EDTA Tube (Purple)" editable={false} />
-              <TextInputField label="Special Instructions" value="Mix gently after collection" editable={false} />
+              <View style={styles.formCell}>
+                <TextInputField label="Test Name" value={tests} editable={false} />
+              </View>
+              <View style={styles.formCell}>
+                <TextInputField label="Specimen Type" value={specimenType} editable={false} />
+              </View>
+              <View style={styles.formCell}>
+                <SelectField label="Tube Color" value={tubeColor} onPress={() => setShowTubePicker(true)} />
+              </View>
+              <View style={styles.formCell}>
+                <TextInputField label="Required Volume" value="3 ml" editable={false} />
+              </View>
+              <View style={styles.formCell}>
+                <TextInputField label="Container Type" value="EDTA Tube (Purple)" editable={false} />
+              </View>
+              <View style={styles.formCell}>
+                <TextInputField label="Special Instructions" value="Mix gently after collection" editable={false} />
+              </View>
             </View>
           </FormCard>
 
           <FormCard>
             <Text style={styles.sectionTitle}>Sample Collection Form</Text>
             <View style={styles.formGrid}>
-              <SelectField label="Collection Site" value={collectionSite} onPress={() => setShowSitePicker(true)} />
-              <SelectField label="Collection Method" value={collectionMethod} onPress={() => setShowMethodPicker(true)} />
-              <SelectField label="Tube Color" value={tubeColor} onPress={() => setShowTubePicker(true)} />
-              <TextInputField label="Fasting (hours)" value={fastingHours} onChangeText={setFastingHours} />
-              <TextInputField label="Number of Tubes" value={tubes} onChangeText={setTubes} />
-              <TextInputField label="Collection Date & Time" value={collectedAt} editable={false} />
+              <View style={styles.formCell}>
+                <SelectField label="Collection Site" value={collectionSite} onPress={() => setShowSitePicker(true)} />
+              </View>
+              <View style={styles.formCell}>
+                <SelectField label="Collection Method" value={collectionMethod} onPress={() => setShowMethodPicker(true)} />
+              </View>
+              <View style={styles.formCell}>
+                <TextInputField label="Fasting (hours)" value={fastingHours} onChangeText={setFastingHours} />
+              </View>
+              <View style={styles.formCell}>
+                <TextInputField label="Number of Tubes" value={tubes} onChangeText={setTubes} />
+              </View>
+              <View style={styles.formCell}>
+                <TextInputField label="Collection Date & Time" value={collectedAt} editable={false} />
+              </View>
             </View>
             <View style={styles.actions}>
               <PrimaryButton label="Add Sample" onPress={handleAddSample} />
@@ -466,19 +596,17 @@ export default function SampleCollection() {
           </FormCard>
 
           <FormCard>
-            <Text style={styles.sectionTitle}>Sample Storage / Destination</Text>
-            <View style={styles.formGrid}>
-              <SelectField label="Lab Section" value={labSection} onPress={() => setShowSectionPicker(true)} />
-              <SelectField label="Storage Temperature" value={storageTemp} onPress={() => setShowStoragePicker(true)} />
-            </View>
-          </FormCard>
-
-          <FormCard>
             <Text style={styles.sectionTitle}>Technician Information</Text>
-            <View style={styles.detailGrid}>
-              <TextInputField label="Technician Name" value="Lab Tech 01" editable={false} />
-              <TextInputField label="Technician ID" value="TECH-1004" editable={false} />
-              <TextInputField label="Collection Time" value={collectedAt} editable={false} />
+            <View style={styles.techGrid}>
+              <View style={styles.techCell}>
+                <TextInputField label="Technician Name" value={currentUser?.name || 'Lab Technician'} editable={false} />
+              </View>
+              <View style={styles.techCell}>
+                <TextInputField label="Technician ID" value={currentUser?.id || 'LAB-0000'} editable={false} />
+              </View>
+              <View style={styles.techCell}>
+                <TextInputField label="Collection Time" value={collectedAt} editable={false} />
+              </View>
             </View>
           </FormCard>
 
@@ -521,7 +649,7 @@ export default function SampleCollection() {
             </View>
             <View style={styles.summaryRow}>
               <Text style={styles.summaryLabel}>Priority</Text>
-              <Text style={styles.summaryValue}>{priority}</Text>
+              <Text style={styles.summaryValue}>Routine</Text>
             </View>
             <View style={styles.summaryRow}>
               <Text style={styles.summaryLabel}>Collection Status</Text>
@@ -530,9 +658,82 @@ export default function SampleCollection() {
           </FormCard>
 
           <FormCard>
-            <Text style={styles.sectionTitle}>Processing Reminder</Text>
-            <Text style={styles.alertText}>Sample should be processed within 30 minutes.</Text>
+            <Text style={styles.sectionTitle}>Consumption Summary</Text>
+            {shortages.length ? (
+              <View style={styles.shortageBox}>
+                <Text style={styles.shortageTitle}>Low stock warning</Text>
+                {shortages.map((row) => (
+                  <Text key={`s-short-${row.itemName}`} style={styles.shortageText}>
+                    {`${row.itemName}: required ${row.required}, available ${row.available}`}
+                  </Text>
+                ))}
+              </View>
+            ) : null}
+            <View style={styles.consumptionList}>
+              {consumptionRows.map((row, index) => (
+                <View key={`s-cons-${index}`} style={styles.consumptionRow}>
+                  <View style={styles.consumptionItemField}>
+                    <SelectField
+                      label="Item"
+                      value={row.itemName || 'Select item'}
+                      onPress={() => {
+                        setActiveConsumptionRow(index);
+                        setShowConsumptionItemPicker(true);
+                      }}
+                    />
+                  </View>
+                  <View style={styles.consumptionQtyField}>
+                    <TextInputField
+                      label="Qty"
+                      value={String(row.quantity)}
+                      keyboardType="number-pad"
+                      onChangeText={(value) => {
+                        setHasManualConsumptionEdit(true);
+                        setConsumptionRows((prev) =>
+                          prev.map((entry, idx) =>
+                            idx === index
+                              ? { ...entry, quantity: Number(value.replace(/[^0-9]/g, '') || '0') }
+                              : entry
+                          )
+                        );
+                      }}
+                    />
+                  </View>
+                  <Pressable
+                    style={styles.inlineRemoveButton}
+                    onPress={() => {
+                      setHasManualConsumptionEdit(true);
+                      setConsumptionRows((prev) => prev.filter((_, idx) => idx !== index));
+                    }}
+                  >
+                    <Text style={styles.inlineRemoveText}>Remove</Text>
+                  </Pressable>
+                </View>
+              ))}
+              {!consumptionRows.length ? <Text style={styles.alertText}>No template set for these tests yet.</Text> : null}
+              <View style={styles.actions}>
+                <Pressable
+                  style={styles.smallActionButton}
+                  onPress={() => {
+                    setHasManualConsumptionEdit(true);
+                    setConsumptionRows((prev) => [...prev, { itemName: stockItemNames[0] ?? '', quantity: 1 }]);
+                  }}
+                >
+                  <Text style={styles.smallActionText}>Add Extra Item</Text>
+                </Pressable>
+                <Pressable
+                  style={styles.smallActionButton}
+                  onPress={() => {
+                    setHasManualConsumptionEdit(false);
+                    setConsumptionRows(autoConsumptionRows);
+                  }}
+                >
+                  <Text style={styles.smallActionText}>Reset Template</Text>
+                </Pressable>
+              </View>
+            </View>
           </FormCard>
+
         </View>
       </View>
 
@@ -573,21 +774,30 @@ export default function SampleCollection() {
       />
 
       <OptionPickerModal
-        visible={showStoragePicker}
-        title="Storage Temperature"
-        options={storageTemps}
-        selected={storageTemp}
-        onClose={() => setShowStoragePicker(false)}
-        onSelect={setStorageTemp}
-      />
-
-      <OptionPickerModal
         visible={showTubePicker}
         title="Tube Color"
         options={tubeColors}
         selected={tubeColor}
         onClose={() => setShowTubePicker(false)}
         onSelect={setTubeColor}
+      />
+
+      <OptionPickerModal
+        visible={showConsumptionItemPicker}
+        title="Select Inventory Item"
+        options={stockItemNames}
+        selected={activeConsumptionRow === null ? undefined : (consumptionRows[activeConsumptionRow]?.itemName ?? '')}
+        onClose={() => {
+          setShowConsumptionItemPicker(false);
+          setActiveConsumptionRow(null);
+        }}
+        onSelect={(value) => {
+          if (activeConsumptionRow === null) return;
+          setHasManualConsumptionEdit(true);
+          setConsumptionRows((prev) =>
+            prev.map((entry, idx) => (idx === activeConsumptionRow ? { ...entry, itemName: value } : entry))
+          );
+        }}
       />
     </DashboardLayout>
   );
@@ -605,7 +815,7 @@ const styles = StyleSheet.create({
     gap: theme.spacing.lg,
   },
   sideColumn: {
-    width: 280,
+    width: Platform.OS === 'web' ? 360 : '100%',
     gap: theme.spacing.lg,
   },
   sectionTitle: {
@@ -622,8 +832,8 @@ const styles = StyleSheet.create({
   infoBlock: {
     flexGrow: 1,
     flexShrink: 1,
-    flexBasis: '23%',
-    minWidth: 170,
+    flexBasis: Platform.OS === 'web' ? '31.5%' : '100%',
+    minWidth: Platform.OS === 'web' ? 220 : 170,
     paddingVertical: 10,
     paddingHorizontal: 12,
     borderRadius: theme.radius.md,
@@ -633,8 +843,9 @@ const styles = StyleSheet.create({
     gap: 4,
   },
   infoBlockFull: {
-    flexBasis: '100%',
-    width: '100%',
+    flexBasis: Platform.OS === 'web' ? '31.5%' : '100%',
+    width: Platform.OS === 'web' ? '31.5%' : '100%',
+    minWidth: Platform.OS === 'web' ? 220 : 170,
     paddingVertical: 10,
     paddingHorizontal: 12,
     borderRadius: theme.radius.md,
@@ -657,11 +868,63 @@ const styles = StyleSheet.create({
   },
   detailGrid: {
     marginTop: theme.spacing.md,
+    flexDirection: 'row',
+    flexWrap: 'wrap',
     gap: theme.spacing.md,
+  },
+  techGrid: {
+    marginTop: theme.spacing.md,
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: theme.spacing.md,
+  },
+  techCell: {
+    width: Platform.OS === 'web' ? '31.5%' : '100%',
   },
   formGrid: {
     marginTop: theme.spacing.md,
+    flexDirection: 'row',
+    flexWrap: 'wrap',
     gap: theme.spacing.md,
+  },
+  formCell: {
+    width: Platform.OS === 'web' ? '31.5%' : '100%',
+  },
+  addendumGrid: {
+    marginTop: theme.spacing.md,
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: theme.spacing.md,
+  },
+  historyModeRow: {
+    marginTop: theme.spacing.sm,
+    width: '100%',
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+    borderRadius: theme.radius.md,
+    backgroundColor: theme.colors.card,
+    flexDirection: 'row',
+    overflow: 'hidden',
+    gap: 0,
+  },
+  historyModeChip: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: theme.spacing.md,
+    paddingVertical: 10,
+    backgroundColor: 'transparent',
+  },
+  historyModeChipActive: {
+    backgroundColor: theme.colors.accentSoft,
+  },
+  historyModeChipText: {
+    fontFamily: theme.font.body,
+    fontSize: 12,
+    color: theme.colors.slate,
+  },
+  historyModeChipTextActive: {
+    color: theme.colors.ink,
   },
   barcodeRow: {
     marginTop: theme.spacing.md,
@@ -782,6 +1045,71 @@ const styles = StyleSheet.create({
     fontFamily: theme.font.body,
     fontSize: 12,
     color: '#B45309',
+  },
+  shortageBox: {
+    borderWidth: 1,
+    borderColor: '#FCA5A5',
+    borderRadius: theme.radius.sm,
+    backgroundColor: '#FEF2F2',
+    padding: theme.spacing.sm,
+    gap: 4,
+    marginTop: theme.spacing.sm,
+  },
+  shortageTitle: {
+    fontFamily: theme.font.heading,
+    fontSize: 12,
+    color: '#991B1B',
+    textTransform: 'uppercase',
+    letterSpacing: 0.6,
+  },
+  shortageText: {
+    fontFamily: theme.font.body,
+    fontSize: 12,
+    color: '#B91C1C',
+  },
+  consumptionList: {
+    marginTop: theme.spacing.sm,
+    gap: theme.spacing.sm,
+  },
+  consumptionRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-end',
+    gap: theme.spacing.sm,
+    flexWrap: 'wrap',
+  },
+  consumptionItemField: {
+    width: '100%',
+  },
+  consumptionQtyField: {
+    width: 120,
+  },
+  inlineRemoveButton: {
+    paddingHorizontal: 8,
+    paddingVertical: 6,
+    borderRadius: theme.radius.sm,
+    backgroundColor: '#FEE2E2',
+    borderWidth: 1,
+    borderColor: '#FCA5A5',
+    marginBottom: 3,
+    alignSelf: 'flex-end',
+  },
+  inlineRemoveText: {
+    fontFamily: theme.font.body,
+    fontSize: 12,
+    color: '#991B1B',
+  },
+  smallActionButton: {
+    paddingHorizontal: theme.spacing.sm,
+    paddingVertical: 8,
+    borderRadius: theme.radius.sm,
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+    backgroundColor: theme.colors.card,
+  },
+  smallActionText: {
+    fontFamily: theme.font.body,
+    fontSize: 12,
+    color: theme.colors.ink,
   },
   modalBackdrop: {
     flex: 1,

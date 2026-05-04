@@ -52,7 +52,8 @@ export function DataTable({
           </>
         );
 
-        const rowKey = rowKeys?.[index] ?? `row-${index}`;
+        const rowKeyBase = rowKeys?.[index] ?? `row-${index}`;
+        const rowKey = `${rowKeyBase}-${index}`;
         return (
           <Pressable
             key={rowKey}
@@ -158,6 +159,5 @@ const styles = StyleSheet.create({
   },
   bodyScrollWeb: {
     overflowY: 'auto',
-    scrollbarWidth: 'thin',
   },
 });

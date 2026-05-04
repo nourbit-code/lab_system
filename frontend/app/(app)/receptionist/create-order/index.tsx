@@ -15,18 +15,38 @@ import { theme } from '@/constants/theme';
 import { usePatients, type MedicalSummary } from '@/hooks/usePatients';
 import { useOrders } from '@/hooks/useOrders';
 import { useInsuranceSettings } from '@/hooks/useInsuranceSettings';
+import { buildUserSignature, useAuth } from '@/hooks/useAuth';
+import { apiRequest } from '@/utils/api';
 import { downloadInvoicePdf } from '@/utils/invoice';
 
 const appLogo = require('@/assets/images/icon.png');
 
-const catalog = [
-  { id: 'cbc', code: 'CBC001', name: 'CBC \u2013 Complete Blood Count', price: 200, sample: 'Blood', category: 'Hematology' },
-  { id: 'glucose', code: 'GLU002', name: 'Blood Glucose', price: 90, sample: 'Blood', category: 'Clinical Chemistry' },
-  { id: 'vitamin-d', code: 'VIT003', name: 'Vitamin D', price: 200, sample: 'Blood', category: 'Clinical Chemistry' },
-  { id: 'lipid', code: 'LIP004', name: 'Lipid Profile', price: 260, sample: 'Blood', category: 'Clinical Chemistry' },
-  { id: 'xray', code: 'XRAY005', name: 'X-Ray Chest', price: 350, sample: 'Imaging', category: 'Radiology / Imaging' },
-  { id: 'mri', code: 'MRI006', name: 'MRI Brain', price: 900, sample: 'Imaging', category: 'Radiology / Imaging' },
-];
+type CatalogItem = {
+  id: string;
+  code: string;
+  name: string;
+  price: number;
+  sample: string;
+  category: string;
+};
+
+type ApiLabType = {
+  id: number;
+  name: string;
+  code: string;
+  category: string | null;
+  default_price: string;
+  is_active: boolean;
+};
+
+type ApiScanType = {
+  id: number;
+  name: string;
+  code: string;
+  modality: string | null;
+  default_price: string;
+  is_active: boolean;
+};
 
 type MedicalFieldKey = keyof MedicalSummary;
 
@@ -57,6 +77,12 @@ function splitRecordValues(value?: string) {
     .split(',')
     .map((item) => item.trim())
     .filter(Boolean);
+}
+
+function mergeMedicalSummaryValue(baseValue?: string, addedValues: string[] = []) {
+  const base = splitRecordValues(baseValue);
+  const merged = Array.from(new Set([...base, ...addedValues.map((item) => item.trim()).filter(Boolean)]));
+  return merged.length ? merged.join(', ') : 'None reported';
 }
 
 type MedicalFieldEditorProps = {
@@ -269,11 +295,24 @@ function loadImageDataUrl(uri: string): Promise<string> {
   });
 }
 
+function computeNextOrderId(existingOrders: { id: string }[]) {
+  const base = 9000;
+  const maxExisting = existingOrders.reduce((maxValue, order) => {
+    const numericPart = String(order.id ?? '').replace(/\D/g, '');
+    if (!numericPart) return maxValue;
+    const parsed = Number(numericPart);
+    if (!Number.isFinite(parsed)) return maxValue;
+    return Math.max(maxValue, parsed);
+  }, base);
+  return String(maxExisting + 1);
+}
+
 export default function CreateOrder() {
   const params = useLocalSearchParams<{ patientId?: string }>();
   const router = useRouter();
   const { patients } = usePatients();
-  const { addOrder } = useOrders();
+  const { orders, addOrder } = useOrders();
+  const { currentUser } = useAuth();
   const { getDiscountForProvider } = useInsuranceSettings();
   const patient = patients.find((p) => p.id === params.patientId);
 
@@ -317,6 +356,7 @@ export default function CreateOrder() {
 
   const [search, setSearch] = useState('');
   const [selected, setSelected] = useState<string[]>([]);
+  const [catalog, setCatalog] = useState<CatalogItem[]>([]);
   const [paymentMethod, setPaymentMethod] = useState('Cash');
   const [notes, setNotes] = useState('');
   const [showPaymentPicker, setShowPaymentPicker] = useState(false);
@@ -336,13 +376,59 @@ export default function CreateOrder() {
     };
   }, []);
 
+  useEffect(() => {
+    let cancelled = false;
+    const loadCatalog = async () => {
+      try {
+        const [labTypes, scanTypes] = await Promise.all([
+          apiRequest<ApiLabType[]>('/api/v1/lab-test-types/'),
+          apiRequest<ApiScanType[]>('/api/v1/scan-types/'),
+        ]);
+        if (cancelled) return;
+
+        const mappedLabs: CatalogItem[] = labTypes
+          .filter((item) => item.is_active !== false)
+          .map((item) => ({
+            id: item.code || `LAB-${item.id}`,
+            code: item.code || `LAB${String(item.id).padStart(3, '0')}`,
+            name: item.name,
+            sample: 'Blood',
+            category: item.category?.trim() || 'Laboratory',
+            price: Number(item.default_price || 0),
+          }));
+
+        const mappedScans: CatalogItem[] = scanTypes
+          .filter((item) => item.is_active !== false)
+          .map((item) => ({
+            id: item.code || `SCAN-${item.id}`,
+            code: item.code || `SCAN${String(item.id).padStart(3, '0')}`,
+            name: item.name,
+            sample: 'Imaging',
+            category: item.modality?.trim() || 'Radiology / Imaging',
+            price: Number(item.default_price || 0),
+          }));
+
+        setCatalog([...mappedLabs, ...mappedScans]);
+      } catch {
+        if (!cancelled) {
+          setCatalog([]);
+        }
+      }
+    };
+
+    loadCatalog();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   const insuranceProvider = patient?.insuranceProvider ?? '';
   const discountPercent = useMemo(
     () => (insuranceProvider ? getDiscountForProvider(insuranceProvider) : 0),
     [insuranceProvider, getDiscountForProvider],
   );
 
-  const orderId = useMemo(() => String(Date.now()).slice(-4), []);
+  const orderId = useMemo(() => computeNextOrderId(orders), [orders]);
   const invoiceId = useMemo(() => `INV-${orderId}`, [orderId]);
   const today = useMemo(() => new Date().toISOString().slice(0, 10), []);
 
@@ -355,6 +441,16 @@ export default function CreateOrder() {
       return matchesSearch && matchesCategory && matchesSample;
     });
   }, [search, selectedCategory, selectedSample]);
+
+  const categoryOptions = useMemo(
+    () => ['All', ...Array.from(new Set(catalog.map((item) => item.category))).sort((a, b) => a.localeCompare(b))],
+    [catalog]
+  );
+
+  const sampleOptions = useMemo(
+    () => ['All', ...Array.from(new Set(catalog.map((item) => item.sample))).sort((a, b) => a.localeCompare(b))],
+    [catalog]
+  );
 
   const selectedTests = catalog.filter((item) => selected.includes(item.id));
   const subtotal = selectedTests.reduce((sum, item) => sum + item.price, 0);
@@ -387,6 +483,13 @@ export default function CreateOrder() {
     if (!patient || selectedTests.length === 0) return;
     const hasImaging = selectedTests.some((test) => test.sample === 'Imaging');
     const initialStatus = hasImaging ? 'In Progress' : 'Waiting for Sample';
+    const bookedBySignature = buildUserSignature(currentUser);
+    const medicalHistorySnapshot: MedicalSummary = {
+      allergies: mergeMedicalSummaryValue(patient.medicalHistory?.allergies, addedSummary.allergies),
+      chronicConditions: mergeMedicalSummaryValue(patient.medicalHistory?.chronicConditions, addedSummary.chronicConditions),
+      currentMedications: mergeMedicalSummaryValue(patient.medicalHistory?.currentMedications, addedSummary.currentMedications),
+      previousSurgeries: mergeMedicalSummaryValue(patient.medicalHistory?.previousSurgeries, addedSummary.previousSurgeries),
+    };
     addOrder({
       id: orderId,
       invoiceId,
@@ -405,6 +508,11 @@ export default function CreateOrder() {
       insurance: insuranceProvider || undefined,
       discountPercent: discountPercent || undefined,
       notes: notes || undefined,
+      bookedByName: currentUser?.name,
+      bookedByRole: currentUser?.role,
+      bookedByUserId: currentUser?.id,
+      bookedBySignature,
+      medicalHistorySnapshot,
     });
     setRequestSent(true);
     setShowSentNotification(true);
@@ -417,6 +525,7 @@ export default function CreateOrder() {
   };
 
   const handlePrintInvoice = async () => {
+    const bookedBySignature = buildUserSignature(currentUser);
     const invoiceHtml = `
       <html>
         <head>
@@ -438,6 +547,7 @@ export default function CreateOrder() {
           <div class="muted">Order #${orderId}</div>
           <div class="muted">Date: ${today}</div>
           <div class="muted">Patient: ${patient?.name ?? 'Patient'}</div>
+          <div class="muted">Booked By: ${bookedBySignature}</div>
 
           <div class="section">
             <table>
@@ -465,6 +575,7 @@ export default function CreateOrder() {
             <div class="summary-row"><span>Discount (${discountPercent}%)</span><span>${discountValue} EGP</span></div>
             <div class="summary-row total"><span>Total</span><span>${total} EGP</span></div>
             <div class="summary-row"><span>Payment Method</span><span>${paymentMethod}</span></div>
+            <div class="summary-row"><span>Prepared By</span><span>${bookedBySignature}</span></div>
           </div>
         </body>
       </html>
@@ -521,6 +632,9 @@ export default function CreateOrder() {
           </Pressable>
         </View>
         <View style={styles.testGrid}>
+          {filteredCatalog.length === 0 ? (
+            <Text style={styles.emptyText}>No tests or scans found.</Text>
+          ) : null}
           {filteredCatalog.map((item) => {
             const isSelected = selected.includes(item.id);
             return (
@@ -552,7 +666,7 @@ export default function CreateOrder() {
             <View style={styles.filterSection}>
               <Text style={styles.filterLabel}>Category</Text>
               <View style={styles.filterPillWrap}>
-                {['All', 'Hematology', 'Clinical Chemistry', 'Hormones', 'Immunology', 'Microbiology', 'Urinalysis', 'Radiology / Imaging'].map((category) => (
+                {categoryOptions.map((category) => (
                   <Pressable
                     key={category}
                     style={[
@@ -576,7 +690,7 @@ export default function CreateOrder() {
             <View style={styles.filterSection}>
               <Text style={styles.filterLabel}>Sample Type</Text>
               <View style={styles.filterPillWrap}>
-                {['All', 'Blood', 'Urine', 'Stool', 'Swab', 'Tissue', 'Imaging'].map((sample) => (
+                {sampleOptions.map((sample) => (
                   <Pressable
                     key={sample}
                     style={[

@@ -34,7 +34,7 @@ export default function TestSelection() {
     () => orders.find((item) => item.id === params.orderId),
     [orders, params.orderId],
   );
-  const orderId = order?.id ?? params.orderId ?? '—';
+  const orderId = order?.id ?? params.orderId ?? '-';
   const tests = useMemo(
     () => (order?.tests ?? []).filter((test) => test.sample !== 'Imaging'),
     [order?.tests],
@@ -100,7 +100,7 @@ export default function TestSelection() {
           <View style={styles.sampleHeader}>
             <Text style={styles.sampleTitle}>Sample {sample.id}</Text>
             <Text style={styles.sampleMeta}>
-              {sample.specimenType ?? '—'} · {sample.tubeColor ?? '—'} · {sample.volume ?? '—'} ml
+              {sample.specimenType ?? '-'} | {sample.tubeColor ?? '-'} | {sample.volume ?? '-'} ml
             </Text>
           </View>
           <View style={styles.chipRow}>

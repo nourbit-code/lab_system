@@ -10,13 +10,13 @@ import { PrimaryButton } from '@/components/ui/PrimaryButton';
 import { theme } from '@/constants/theme';
 import { useInventory } from '@/hooks/useInventory';
 import { useRouter, type Href } from 'expo-router';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 
 export default function InventoryAddItem() {
   const router = useRouter();
-  const { addItem, dropdownSettings } = useInventory();
+  const { addItem, dropdownSettings, preferences } = useInventory();
   const [name, setName] = useState('');
-  const [category, setCategory] = useState('');
+  const [category, setCategory] = useState(preferences.defaultCategory || '');
   const [description, setDescription] = useState('');
   const [unit, setUnit] = useState('');
   const [quantity, setQuantity] = useState('');
@@ -28,6 +28,12 @@ export default function InventoryAddItem() {
   const [showSupplierPicker, setShowSupplierPicker] = useState(false);
   const [formError, setFormError] = useState('');
   const numberOnly = (value: string) => value.replace(/[^0-9]/g, '');
+
+  useEffect(() => {
+    if (!category.trim() && preferences.defaultCategory) {
+      setCategory(preferences.defaultCategory);
+    }
+  }, [preferences.defaultCategory, category]);
 
   const parseDate = (value: string) => {
     if (!value.trim()) return null;
@@ -72,6 +78,7 @@ export default function InventoryAddItem() {
       supplier: supplier.trim(),
     });
     Alert.alert('Saved', 'Inventory item saved successfully.');
+    setCategory(preferences.defaultCategory || '');
     router.push('/lab-tech/inventory/items' as Href);
   };
 

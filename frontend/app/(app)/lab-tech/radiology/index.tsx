@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Text, View } from 'react-native';
+import { StyleSheet, Text, View } from 'react-native';
 import { useRouter, type Href } from 'expo-router';
 
 import { DashboardLayout } from '@/components/layouts/DashboardLayout';
@@ -120,7 +120,7 @@ export default function RadiologyDashboard() {
   );
 }
 
-const styles = {
+const styles = StyleSheet.create({
   sectionTitle: {
     fontFamily: theme.font.heading,
     fontSize: 16,
@@ -131,4 +131,4 @@ const styles = {
     alignItems: 'center',
     gap: 8,
   },
-};
+});

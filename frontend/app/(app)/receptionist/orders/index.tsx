@@ -468,8 +468,8 @@ export default function ReceptionistOrders() {
       </View>
 
       <DataTable
-        columns={['Order ID', 'Patient Name', 'Patient ID', 'Tests', 'Sample Type', 'Priority', 'Status', 'Date', 'Actions']}
-        columnWidths={[110, 160, 120, 260, 140, 110, 150, 120, 220]}
+        columns={['Order ID', 'Patient Name', 'Patient ID', 'Tests', 'Sample Type', 'Priority', 'Status', 'Date', 'By', 'Tech', 'Actions']}
+        columnWidths={[110, 150, 110, 240, 130, 100, 140, 110, 130, 130, 220]}
         rows={sorted.map((order) => {
           const samples = getSampleTypes(order).join(', ');
           const status = normalizeStatus(order);
@@ -483,6 +483,8 @@ export default function ReceptionistOrders() {
             order.priority ?? 'Routine',
             status,
             order.date,
+            order.bookedByName || 'Reception',
+            status === 'Completed' ? (order.completedByTechName || 'Lab Technician') : '-',
             (
               <View style={styles.actionRow}>
                 <Pressable style={[styles.actionButton, styles.actionView]} onPress={() => setSelected(order)}>
@@ -518,6 +520,8 @@ export default function ReceptionistOrders() {
             <InfoCard title="Patient ID" value={selected.patientId} />
             <InfoCard title="Status" value={normalizeStatus(selected)} />
             <InfoCard title="Date" value={selected.date} />
+            <InfoCard title="By" value={selected.bookedByName || 'Reception'} />
+            <InfoCard title="Tech" value={normalizeStatus(selected) === 'Completed' ? (selected.completedByTechName || 'Lab Technician') : '-'} />
             <InfoCard title="Tests" value={selected.tests.map((t) => t.name).join(', ')} />
             <InfoCard title="Sample Types" value={getSampleTypes(selected).join(', ') || 'N/A'} />
             <View style={styles.drawerActions}>

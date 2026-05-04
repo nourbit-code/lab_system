@@ -19,14 +19,9 @@ const settingsCategories: SettingsCategory[] = [
     path: '/lab-tech/inventory/settings',
   },
   {
-    title: 'Results Settings',
-    description: 'Configure result entry defaults and workflow preferences.',
-    path: '/lab-tech/settings/results',
-  },
-  {
-    title: 'Reports Settings',
-    description: 'Control report format preferences and defaults.',
-    path: '/lab-tech/settings/reports',
+    title: 'Tests & Scans Settings',
+    description: 'Add and manage tests and scans for the create order test catalog.',
+    path: '/lab-tech/settings/tests-scans',
   },
   {
     title: 'General Settings',

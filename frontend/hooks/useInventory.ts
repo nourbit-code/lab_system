@@ -1,5 +1,6 @@
 import React, { createContext, PropsWithChildren, useContext, useEffect, useMemo, useState } from 'react';
-import { Platform } from 'react-native';
+
+import { apiRequest } from '@/utils/api';
 
 type InventoryItem = {
   id: string;
@@ -11,6 +12,8 @@ type InventoryItem = {
   minStock: number;
   expiryDate: string;
   supplier: string;
+  isBlocked?: boolean;
+  blockReason?: 'Expired';
 };
 
 type TransactionType = 'Added' | 'Used' | 'Expired' | 'Adjusted';
@@ -33,37 +36,72 @@ type InventoryDropdownSettings = {
   suppliers: string[];
 };
 
+type InventoryPreferences = {
+  defaultCategory: string;
+};
+
+type ConsumptionTemplateRow = {
+  itemName: string;
+  quantity: number;
+};
+
+type ConsumptionTemplateMap = Record<string, ConsumptionTemplateRow[]>;
+
 type InventoryState = {
   items: InventoryItem[];
   transactions: StockTransaction[];
   dropdownSettings: InventoryDropdownSettings;
+  preferences: InventoryPreferences;
+  consumptionTemplates: ConsumptionTemplateMap;
   addItem: (item: Omit<InventoryItem, 'id'>) => void;
   updateItem: (id: string, patch: Partial<InventoryItem>) => void;
+  updateItemMinStock: (id: string, minStock: number) => void;
+  markItemExpired: (id: string) => void;
   addStock: (id: string, quantity: number) => void;
   consumeItems: (entries: { id: string; quantity: number }[]) => void;
   addDropdownOption: (field: InventoryDropdownField, value: string) => void;
   removeDropdownOption: (field: InventoryDropdownField, value: string) => void;
+  setDefaultCategory: (value: string) => void;
+  setConsumptionTemplate: (testOrScanName: string, rows: ConsumptionTemplateRow[]) => void;
+  removeConsumptionTemplate: (testOrScanName: string) => void;
+};
+
+type ApiInventoryItem = {
+  id: number;
+  name: string;
+  description: string | null;
+  category: string | null;
+  sku: string;
+  unit: string;
+  quantity: string;
+  reorder_level: string;
+  unit_cost: string;
+  expiry_date: string | null;
+  supplier: string | null;
+  is_blocked: boolean;
+  block_reason: string | null;
+  is_active: boolean;
+};
+
+type ApiInventoryTransaction = {
+  id: number;
+  item: number;
+  delta: string;
+  reason: string;
+  created_by: number | null;
+  created_at: string;
 };
 
 const InventoryContext = createContext<InventoryState | undefined>(undefined);
 
-const STORAGE_KEY = 'lab_inventory_items';
-const TX_KEY = 'lab_inventory_transactions';
 const SETTINGS_KEY = 'lab_inventory_dropdown_settings';
-
-const seedItems: InventoryItem[] = [
-  { id: 'INV01', name: 'EDTA Tube', category: 'Consumables', quantity: 120, unit: 'pcs', minStock: 20, expiryDate: '2026-07-01', supplier: 'BioLab' },
-  { id: 'INV02', name: 'CBC Reagent', category: 'Hematology', quantity: 5, unit: 'kit', minStock: 2, expiryDate: '2026-04-10', supplier: 'MedChem' },
-  { id: 'INV03', name: 'Alcohol Swabs', category: 'Consumables', quantity: 300, unit: 'pcs', minStock: 50, expiryDate: '2027-01-01', supplier: 'CleanMed' },
-  { id: 'INV04', name: 'Glucose Reagent', category: 'Chemistry', quantity: 12, unit: 'kit', minStock: 3, expiryDate: '2026-05-20', supplier: 'MedChem' },
-  { id: 'INV05', name: 'Vitamin D Reagent', category: 'Chemistry', quantity: 8, unit: 'kit', minStock: 2, expiryDate: '2026-06-15', supplier: 'BioLab' },
-  { id: 'INV06', name: 'Lipid Reagent', category: 'Chemistry', quantity: 10, unit: 'kit', minStock: 2, expiryDate: '2026-06-30', supplier: 'BioLab' },
-];
+const PREF_KEY = 'lab_inventory_preferences';
+const CONSUMPTION_TEMPLATES_KEY = 'lab_inventory_consumption_templates';
 
 const defaultDropdownSettings: InventoryDropdownSettings = {
-  categories: ['Consumables', 'Hematology', 'Chemistry', 'General'],
+  categories: ['General'],
   units: ['pcs', 'kit', 'box', 'ml', 'bottle'],
-  suppliers: ['BioLab', 'MedChem', 'CleanMed', 'Unknown'],
+  suppliers: ['Unknown'],
 };
 
 function normalizeOptions(options: string[]) {
@@ -71,140 +109,243 @@ function normalizeOptions(options: string[]) {
   return unique.sort((a, b) => a.localeCompare(b));
 }
 
-function mergeSettings(
-  base: InventoryDropdownSettings,
-  incoming: Partial<InventoryDropdownSettings>
-): InventoryDropdownSettings {
+function mapApiItem(item: ApiInventoryItem): InventoryItem {
   return {
-    categories: normalizeOptions([...(base.categories ?? []), ...(incoming.categories ?? [])]),
-    units: normalizeOptions([...(base.units ?? []), ...(incoming.units ?? [])]),
-    suppliers: normalizeOptions([...(base.suppliers ?? []), ...(incoming.suppliers ?? [])]),
+    id: String(item.id),
+    name: item.name,
+    description: item.description ?? undefined,
+    category: item.category ?? 'General',
+    quantity: Number(item.quantity ?? 0),
+    unit: item.unit,
+    minStock: Number(item.reorder_level ?? 0),
+    expiryDate: item.expiry_date ?? '2099-12-31',
+    supplier: item.supplier ?? 'Unknown',
+    isBlocked: item.is_blocked || !item.is_active,
+    blockReason: item.block_reason === 'Expired' ? 'Expired' : undefined,
   };
 }
 
-function buildSettingsFromItems(items: InventoryItem[]): InventoryDropdownSettings {
+function mapApiTransaction(tx: ApiInventoryTransaction, items: InventoryItem[]): StockTransaction {
+  const foundItem = items.find((item) => item.id === String(tx.item));
+  const delta = Number(tx.delta ?? 0);
   return {
-    categories: normalizeOptions(items.map((item) => item.category)),
-    units: normalizeOptions(items.map((item) => item.unit)),
-    suppliers: normalizeOptions(items.map((item) => item.supplier)),
+    id: String(tx.id),
+    itemId: String(tx.item),
+    itemName: foundItem?.name ?? 'Item',
+    type: delta >= 0 ? 'Added' : 'Used',
+    quantity: delta,
+    date: tx.created_at,
+    performedBy: 'System',
   };
 }
 
 export function InventoryProvider({ children }: PropsWithChildren) {
-  const [items, setItems] = useState<InventoryItem[]>(seedItems);
+  const [items, setItems] = useState<InventoryItem[]>([]);
   const [transactions, setTransactions] = useState<StockTransaction[]>([]);
   const [dropdownSettings, setDropdownSettings] = useState<InventoryDropdownSettings>(
-    mergeSettings(defaultDropdownSettings, buildSettingsFromItems(seedItems))
+    defaultDropdownSettings
   );
+  const [preferences, setPreferences] = useState<InventoryPreferences>({ defaultCategory: 'General' });
+  const [consumptionTemplates, setConsumptionTemplates] = useState<ConsumptionTemplateMap>({});
 
   useEffect(() => {
-    if (Platform.OS === 'web') {
-      const storedItems = window.localStorage.getItem(STORAGE_KEY);
-      const storedTx = window.localStorage.getItem(TX_KEY);
-      const storedSettings = window.localStorage.getItem(SETTINGS_KEY);
-      let resolvedItems = seedItems;
-      if (storedItems) {
-        try {
-          const parsed = JSON.parse(storedItems) as InventoryItem[];
-          if (Array.isArray(parsed) && parsed.length > 0) {
-            setItems(parsed);
-            resolvedItems = parsed;
+    let cancelled = false;
+    const loadAll = async () => {
+      try {
+        const [apiItems, apiTransactions] = await Promise.all([
+          apiRequest<ApiInventoryItem[]>('/api/v1/inventory-items/'),
+          apiRequest<ApiInventoryTransaction[]>('/api/v1/inventory-transactions/'),
+        ]);
+        if (cancelled) return;
+
+        const mappedItems = apiItems.map(mapApiItem);
+        setItems(mappedItems);
+        setTransactions(apiTransactions.map((tx) => mapApiTransaction(tx, mappedItems)));
+
+        const itemDerivedSettings = {
+          categories: normalizeOptions(mappedItems.map((item) => item.category)),
+          units: normalizeOptions(mappedItems.map((item) => item.unit)),
+          suppliers: normalizeOptions(mappedItems.map((item) => item.supplier)),
+        };
+
+        if (typeof window !== 'undefined') {
+          const storedSettings = window.localStorage.getItem(SETTINGS_KEY);
+          const storedPrefs = window.localStorage.getItem(PREF_KEY);
+          const storedTemplates = window.localStorage.getItem(CONSUMPTION_TEMPLATES_KEY);
+
+          if (storedSettings) {
+            try {
+              const parsed = JSON.parse(storedSettings) as Partial<InventoryDropdownSettings>;
+              setDropdownSettings({
+                categories: normalizeOptions([...(parsed.categories ?? []), ...itemDerivedSettings.categories]),
+                units: normalizeOptions([...(parsed.units ?? []), ...itemDerivedSettings.units]),
+                suppliers: normalizeOptions([...(parsed.suppliers ?? []), ...itemDerivedSettings.suppliers]),
+              });
+            } catch {
+              setDropdownSettings(itemDerivedSettings);
+            }
+          } else {
+            setDropdownSettings(itemDerivedSettings);
           }
-        } catch {
-          // ignore
+
+          if (storedPrefs) {
+            try {
+              const parsed = JSON.parse(storedPrefs) as Partial<InventoryPreferences>;
+              setPreferences({ defaultCategory: parsed.defaultCategory?.trim() || 'General' });
+            } catch {
+              setPreferences({ defaultCategory: 'General' });
+            }
+          }
+
+          if (storedTemplates) {
+            try {
+              const parsed = JSON.parse(storedTemplates) as ConsumptionTemplateMap;
+              setConsumptionTemplates(parsed && typeof parsed === 'object' ? parsed : {});
+            } catch {
+              setConsumptionTemplates({});
+            }
+          }
+        }
+      } catch {
+        if (!cancelled) {
+          setItems([]);
+          setTransactions([]);
         }
       }
-      if (storedTx) {
-        try {
-          const parsed = JSON.parse(storedTx) as StockTransaction[];
-          if (Array.isArray(parsed)) setTransactions(parsed);
-        } catch {
-          // ignore
-        }
-      }
-      const baseSettings = mergeSettings(defaultDropdownSettings, buildSettingsFromItems(resolvedItems));
-      if (storedSettings) {
-        try {
-          const parsed = JSON.parse(storedSettings) as Partial<InventoryDropdownSettings>;
-          setDropdownSettings(mergeSettings(baseSettings, parsed));
-        } catch {
-          setDropdownSettings(baseSettings);
-        }
-      } else {
-        setDropdownSettings(baseSettings);
-      }
-    }
+    };
+    loadAll();
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   useEffect(() => {
-    if (Platform.OS === 'web') {
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(items));
-      window.localStorage.setItem(TX_KEY, JSON.stringify(transactions));
-      window.localStorage.setItem(SETTINGS_KEY, JSON.stringify(dropdownSettings));
-    }
-  }, [items, transactions, dropdownSettings]);
+    if (typeof window === 'undefined') return;
+    window.localStorage.setItem(SETTINGS_KEY, JSON.stringify(dropdownSettings));
+    window.localStorage.setItem(PREF_KEY, JSON.stringify(preferences));
+    window.localStorage.setItem(CONSUMPTION_TEMPLATES_KEY, JSON.stringify(consumptionTemplates));
+  }, [dropdownSettings, preferences, consumptionTemplates]);
 
   const addItem: InventoryState['addItem'] = (item) => {
-    const id = `INV${(Date.now() % 10000).toString().padStart(2, '0')}`;
-    setItems((prev) => [{ id, ...item }, ...prev]);
-    setDropdownSettings((prev) => mergeSettings(prev, {
-      categories: [item.category],
-      units: [item.unit],
-      suppliers: [item.supplier],
-    }));
+    const payload = {
+      name: item.name.trim(),
+      description: item.description?.trim() || null,
+      category: item.category?.trim() || 'General',
+      sku: `SKU-${Date.now()}`,
+      unit: item.unit.trim() || 'pcs',
+      quantity: Number(item.quantity || 0).toFixed(2),
+      reorder_level: Number(item.minStock || 0).toFixed(2),
+      unit_cost: '0.00',
+      expiry_date: item.expiryDate || null,
+      supplier: item.supplier?.trim() || 'Unknown',
+      is_blocked: Boolean(item.isBlocked),
+      block_reason: item.blockReason || null,
+      is_active: !item.isBlocked,
+    };
+
+    void (async () => {
+      try {
+        const created = await apiRequest<ApiInventoryItem>('/api/v1/inventory-items/', {
+          method: 'POST',
+          body: payload,
+        });
+        setItems((prev) => [mapApiItem(created), ...prev]);
+      } catch {
+        // no-op
+      }
+    })();
+  };
+
+  const syncItemPatch = (id: string, patch: Partial<InventoryItem>) => {
+    const current = items.find((entry) => entry.id === id);
+    if (!current) return;
+
+    const next = { ...current, ...patch };
+    const payload = {
+      name: next.name,
+      description: next.description || null,
+      category: next.category || 'General',
+      sku: `SKU-${id}`,
+      unit: next.unit,
+      quantity: Number(next.quantity || 0).toFixed(2),
+      reorder_level: Number(next.minStock || 0).toFixed(2),
+      unit_cost: '0.00',
+      expiry_date: next.expiryDate || null,
+      supplier: next.supplier || 'Unknown',
+      is_blocked: Boolean(next.isBlocked),
+      block_reason: next.blockReason || null,
+      is_active: !next.isBlocked,
+    };
+
+    void apiRequest(`/api/v1/inventory-items/${id}/`, {
+      method: 'PATCH',
+      body: payload,
+    }).catch(() => {
+      // optimistic update
+    });
   };
 
   const updateItem: InventoryState['updateItem'] = (id, patch) => {
     setItems((prev) => prev.map((item) => (item.id === id ? { ...item, ...patch } : item)));
+    syncItemPatch(id, patch);
+  };
+
+  const updateItemMinStock: InventoryState['updateItemMinStock'] = (id, minStock) => {
+    if (!Number.isFinite(minStock) || minStock < 0) return;
+    updateItem(id, { minStock });
+  };
+
+  const createTransaction = (id: string, delta: number, reason: string, type: TransactionType) => {
+    const target = items.find((entry) => entry.id === id);
+    if (!target) return;
+
+    setTransactions((prev) => [
+      {
+        id: `tmp-${Date.now()}-${id}`,
+        itemId: id,
+        itemName: target.name,
+        type,
+        quantity: delta,
+        date: new Date().toISOString(),
+        performedBy: 'System',
+      },
+      ...prev,
+    ]);
+
+    void apiRequest('/api/v1/inventory-transactions/', {
+      method: 'POST',
+      body: {
+        item: Number(id),
+        delta: Number(delta).toFixed(2),
+        reason,
+      },
+    }).catch(() => {
+      // optimistic update
+    });
+  };
+
+  const markItemExpired: InventoryState['markItemExpired'] = (id) => {
+    const item = items.find((entry) => entry.id === id);
+    if (!item || item.isBlocked) return;
+    updateItem(id, { isBlocked: true, blockReason: 'Expired' });
+    createTransaction(id, -Math.abs(item.quantity), 'Expired item blocked', 'Expired');
   };
 
   const addStock: InventoryState['addStock'] = (id, quantity) => {
-    setItems((prev) => prev.map((item) => (item.id === id ? { ...item, quantity: item.quantity + quantity } : item)));
-    const item = items.find((i) => i.id === id);
-    if (item) {
-      setTransactions((prev) => [
-        {
-          id: `TX-${Date.now()}`,
-          itemId: item.id,
-          itemName: item.name,
-          type: 'Added',
-          quantity,
-          date: new Date().toISOString(),
-          performedBy: 'Lab Tech',
-        },
-        ...prev,
-      ]);
-    }
+    const target = items.find((entry) => entry.id === id);
+    if (!target || target.isBlocked) return;
+    updateItem(id, { quantity: target.quantity + quantity });
+    createTransaction(id, Math.abs(quantity), 'Stock added', 'Added');
   };
 
   const consumeItems: InventoryState['consumeItems'] = (entries) => {
-    setItems((prev) => prev.map((item) => {
-      const entry = entries.find((e) => e.id === item.id);
-      if (!entry) return item;
+    entries.forEach((entry) => {
+      const item = items.find((candidate) => candidate.id === entry.id);
+      if (!item || item.isBlocked) return;
       const nextQty = Math.max(0, item.quantity - entry.quantity);
-      return { ...item, quantity: nextQty };
-    }));
-
-    const now = new Date().toISOString();
-    const nextTx = entries
-      .map((entry) => {
-        const item = items.find((i) => i.id === entry.id);
-        if (!item) return null;
-        return {
-          id: `TX-${Date.now()}-${entry.id}`,
-          itemId: item.id,
-          itemName: item.name,
-          type: 'Used' as const,
-          quantity: -Math.abs(entry.quantity),
-          date: now,
-          performedBy: 'Lab Tech',
-        };
-      })
-      .filter(Boolean) as StockTransaction[];
-
-    if (nextTx.length > 0) {
-      setTransactions((prev) => [...nextTx, ...prev]);
-    }
+      updateItem(entry.id, { quantity: nextQty });
+      createTransaction(entry.id, -Math.abs(entry.quantity), 'Inventory consumed', 'Used');
+    });
   };
 
   const addDropdownOption: InventoryState['addDropdownOption'] = (field, value) => {
@@ -213,10 +354,7 @@ export function InventoryProvider({ children }: PropsWithChildren) {
     setDropdownSettings((prev) => {
       const exists = prev[field].some((option) => option.toLowerCase() === trimmed.toLowerCase());
       if (exists) return prev;
-      return {
-        ...prev,
-        [field]: normalizeOptions([...prev[field], trimmed]),
-      };
+      return { ...prev, [field]: normalizeOptions([...prev[field], trimmed]) };
     });
   };
 
@@ -227,19 +365,63 @@ export function InventoryProvider({ children }: PropsWithChildren) {
     }));
   };
 
+  const setDefaultCategory: InventoryState['setDefaultCategory'] = (value) => {
+    const trimmed = value.trim();
+    if (!trimmed) return;
+    setPreferences({ defaultCategory: trimmed });
+    setDropdownSettings((prev) => ({
+      ...prev,
+      categories: normalizeOptions([...prev.categories, trimmed]),
+    }));
+  };
+
+  const setConsumptionTemplate: InventoryState['setConsumptionTemplate'] = (testOrScanName, rows) => {
+    const key = testOrScanName.trim();
+    if (!key) return;
+    const normalizedRows = rows
+      .map((row) => ({
+        itemName: row.itemName.trim(),
+        quantity: Number(row.quantity),
+      }))
+      .filter((row) => row.itemName && Number.isFinite(row.quantity) && row.quantity > 0);
+
+    setConsumptionTemplates((prev) => ({
+      ...prev,
+      [key]: normalizedRows,
+    }));
+  };
+
+  const removeConsumptionTemplate: InventoryState['removeConsumptionTemplate'] = (testOrScanName) => {
+    const key = testOrScanName.trim();
+    if (!key) return;
+    setConsumptionTemplates((prev) => {
+      if (!Object.prototype.hasOwnProperty.call(prev, key)) return prev;
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+  };
+
   const value = useMemo(
     () => ({
       items,
       transactions,
       dropdownSettings,
+      preferences,
+      consumptionTemplates,
       addItem,
       updateItem,
+      updateItemMinStock,
+      markItemExpired,
       addStock,
       consumeItems,
       addDropdownOption,
       removeDropdownOption,
+      setDefaultCategory,
+      setConsumptionTemplate,
+      removeConsumptionTemplate,
     }),
-    [items, transactions, dropdownSettings]
+    [items, transactions, dropdownSettings, preferences, consumptionTemplates]
   );
 
   return React.createElement(InventoryContext.Provider, { value }, children);
@@ -251,4 +433,12 @@ export function useInventory() {
   return ctx;
 }
 
-export type { InventoryItem, StockTransaction, InventoryDropdownField, InventoryDropdownSettings };
+export type {
+  InventoryItem,
+  StockTransaction,
+  InventoryDropdownField,
+  InventoryDropdownSettings,
+  InventoryPreferences,
+  ConsumptionTemplateMap,
+  ConsumptionTemplateRow,
+};

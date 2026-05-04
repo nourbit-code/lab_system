@@ -11,6 +11,7 @@ import { FormCard } from '@/components/ui/FormCard';
 import { SearchInput } from '@/components/ui/SearchInput';
 import { theme } from '@/constants/theme';
 import { useOrders, Order } from '@/hooks/useOrders';
+import { firstName, useAuth } from '@/hooks/useAuth';
 
 const statusOptions = ['All', 'Samples Waiting', 'In Progress', 'Completed', 'Cancelled'] as const;
 const priorityOptions = ['All', 'Routine', 'Urgent', 'STAT'] as const;
@@ -49,6 +50,8 @@ function getPriorityTone(priority: 'Routine' | 'Urgent' | 'STAT') {
 export default function ReceptionistDashboard() {
   const router = useRouter();
   const { orders } = useOrders();
+  const { currentUser } = useAuth();
+  const welcomeName = firstName(currentUser?.name) || 'Receptionist';
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('All');
   const [priorityFilter, setPriorityFilter] = useState<PriorityFilter>('All');
   const [search, setSearch] = useState('');
@@ -121,12 +124,16 @@ export default function ReceptionistDashboard() {
         ),
         <StatusBadge status={mapStatusToBadge(normalizeStatus(order))} />,
         order.date,
+        order.bookedByName || 'Reception',
+        normalizeStatus(order) === 'Completed' ? (order.completedByTechName || 'Lab Technician') : '-',
       ];
     });
   }, [filteredOrders]);
 
   return (
-    <DashboardLayout title="Reception Dashboard">
+    <DashboardLayout
+      title={`Welcome Receptionist, ${welcomeName}`}
+    >
       <FormCard>
         <Text style={styles.sectionTitle}>Today's Snapshot</Text>
         <View style={styles.stats}>
@@ -202,8 +209,8 @@ export default function ReceptionistDashboard() {
       </FormCard>
 
       <DataTable
-        columns={['Order', 'Patient', 'Tests', 'Priority', 'Status', 'Date']}
-        columnWidths={[90, 170, 300, 110, 160, 130]}
+        columns={['Order', 'Patient', 'Tests', 'Priority', 'Status', 'Date', 'By', 'Tech']}
+        columnWidths={[90, 160, 260, 110, 150, 120, 140, 140]}
         rows={patientRows}
         rowKeys={filteredOrders.map((order) => order.id)}
         onRowPress={(index) => {

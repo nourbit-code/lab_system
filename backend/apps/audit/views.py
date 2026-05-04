@@ -7,20 +7,20 @@ from .models import ActivityLog
 from .serializers import ActivityLogSerializer
 
 ROLE_MAP = {
-    'users': ['DOCTOR'],
-    'patients': ['DOCTOR', 'RECEPTIONIST'],
-    'appointments': ['DOCTOR', 'RECEPTIONIST'],
-    'lab-test-types': ['LAB_TECH', 'DOCTOR'],
-    'lab-test-orders': ['LAB_TECH', 'DOCTOR'],
-    'lab-results': ['LAB_TECH', 'DOCTOR'],
-    'scan-types': ['LAB_TECH', 'DOCTOR'],
-    'scan-orders': ['LAB_TECH', 'DOCTOR'],
-    'scan-results': ['LAB_TECH', 'DOCTOR'],
+    'users': ['LAB_TECH', 'RECEPTIONIST'],
+    'patients': ['LAB_TECH', 'RECEPTIONIST'],
+    'appointments': ['LAB_TECH', 'RECEPTIONIST'],
+    'lab-test-types': ['LAB_TECH'],
+    'lab-test-orders': ['LAB_TECH'],
+    'lab-results': ['LAB_TECH'],
+    'scan-types': ['LAB_TECH'],
+    'scan-orders': ['LAB_TECH'],
+    'scan-results': ['LAB_TECH', 'RECEPTIONIST'],
     'inventory-items': ['RECEPTIONIST', 'LAB_TECH'],
     'inventory-transactions': ['RECEPTIONIST', 'LAB_TECH'],
     'invoices': ['RECEPTIONIST'],
     'payments': ['RECEPTIONIST'],
-    'activity-log': ['DOCTOR'],
+    'activity-log': ['LAB_TECH'],
 }
 
 RoleBasedPermission.role_map = ROLE_MAP
@@ -43,3 +43,6 @@ class ActivityLogViewSet(FilteredQuerysetMixin, viewsets.ModelViewSet):
         if user.is_staff or user.is_superuser:
             return qs
         return qs.filter(user=user)
+
+
+

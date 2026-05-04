@@ -1,6 +1,7 @@
 import { ReactNode, useMemo, useState } from 'react';
-import { Modal, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Alert, Image, Modal, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
+import * as dicomParser from 'dicom-parser';
 
 import { DashboardLayout } from '@/components/layouts/DashboardLayout';
 import { Card } from '@/components/ui/Card';
@@ -8,9 +9,10 @@ import { PrimaryButton } from '@/components/ui/PrimaryButton';
 import { StatusBadge } from '@/components/ui/StatusBadge';
 import { TextInputField } from '@/components/ui/TextInputField';
 import { theme } from '@/constants/theme';
-import { useAuth } from '@/hooks/useAuth';
+import { buildUserSignature, useAuth } from '@/hooks/useAuth';
 import { usePatients } from '@/hooks/usePatients';
 import { Order, useOrders } from '@/hooks/useOrders';
+import { API_BASE_URL, apiRequest } from '@/utils/api';
 import { downloadReportPdf, openReportPreview } from '@/utils/reportPdf';
 
 const accent = theme.colors.accent;
@@ -30,6 +32,22 @@ type ResultRow = {
   min: number;
   max: number;
   value: string;
+};
+
+type RadiologyReport = {
+  id: string;
+  orderId?: string;
+  scans?: {
+    images?: Array<{ uri?: string }>;
+    dicoms?: Array<{ previewUri?: string | null; sourceUri?: string | null }>;
+  };
+};
+
+type ApiScanResult = {
+  id: number;
+  scan_order: number;
+  image_file: string | null;
+  reported_at: string | null;
 };
 
 const SAMPLES_KEY = 'lab_samples_by_order';
@@ -67,6 +85,104 @@ function getStoredPrimaryRow(orderId: string, testId: string) {
   return rows[0];
 }
 
+function isImagingTest(test: Order['tests'][number]) {
+  const sample = String(test.sample ?? '').trim().toLowerCase();
+  const id = String(test.id ?? '').trim().toLowerCase();
+  const name = String(test.name ?? '').trim().toLowerCase();
+  return (
+    sample.includes('imaging') ||
+    sample.includes('scan') ||
+    sample.includes('radiology') ||
+    id.startsWith('scan-') ||
+    name.includes('scan') ||
+    name.includes('x-ray') ||
+    name.includes('xray') ||
+    name.includes('mri') ||
+    name.includes('ct')
+  );
+}
+
+function isImagingOrder(order: Order) {
+  return order.tests.some((test) => isImagingTest(test));
+}
+
+function parseScanOrderId(testId: string) {
+  const match = /^scan-(\d+)$/i.exec(testId);
+  if (!match) return null;
+  const parsed = Number(match[1]);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function toMediaUrl(path?: string | null) {
+  if (!path) return null;
+  if (/^https?:\/\//i.test(path) || /^data:/i.test(path)) return path;
+  return `${API_BASE_URL}${path.startsWith('/') ? path : `/${path}`}`;
+}
+
+function isPreviewableImageUri(uri: string) {
+  const normalized = uri.trim().toLowerCase();
+  if (normalized.startsWith('data:image/')) return true;
+  return /\.(png|jpe?g|gif|webp|bmp|svg)(\?|#|$)/i.test(normalized);
+}
+
+function isDicomUri(uri: string) {
+  const normalized = uri.trim().toLowerCase();
+  return (
+    normalized.startsWith('data:application/dicom') ||
+    normalized.startsWith('data:application/octet-stream') ||
+    /\.dcm(\?|#|$)/i.test(normalized) ||
+    /\.dicom(\?|#|$)/i.test(normalized)
+  );
+}
+
+async function renderDicomToPreviewUri(uri: string) {
+  if (typeof window === 'undefined' || typeof document === 'undefined') return null;
+  try {
+    const response = await fetch(uri);
+    const buffer = await response.arrayBuffer();
+    const dataSet = dicomParser.parseDicom(new Uint8Array(buffer));
+    const rows = dataSet.uint16('x00280010') ?? 0;
+    const cols = dataSet.uint16('x00280011') ?? 0;
+    const pixelElement = dataSet.elements.x7fe00010;
+    if (!pixelElement || !rows || !cols) return null;
+    const bitsAllocated = dataSet.uint16('x00280100') ?? 16;
+    const slope = parseFloat(dataSet.string('x00281053') ?? '1');
+    const intercept = parseFloat(dataSet.string('x00281052') ?? '0');
+    const wc = parseFloat(dataSet.string('x00281050') ?? '40');
+    const ww = parseFloat(dataSet.string('x00281051') ?? '120');
+    const pixelBuffer = dataSet.byteArray.buffer.slice(
+      pixelElement.dataOffset,
+      pixelElement.dataOffset + pixelElement.length,
+    );
+    const pixels = bitsAllocated === 16 ? new Uint16Array(pixelBuffer) : new Uint8Array(pixelBuffer);
+    const min = wc - ww / 2;
+    const max = wc + ww / 2;
+    const range = Math.max(max - min, 1);
+
+    const canvas = document.createElement('canvas');
+    canvas.width = cols;
+    canvas.height = rows;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+    const imgData = ctx.createImageData(cols, rows);
+    const total = rows * cols;
+    for (let i = 0; i < total; i += 1) {
+      const raw = Number(pixels[i] ?? 0) * slope + intercept;
+      const clamped = Math.min(max, Math.max(min, raw));
+      const value = Math.round(((clamped - min) / range) * 255);
+      const idx = i * 4;
+      imgData.data[idx] = value;
+      imgData.data[idx + 1] = value;
+      imgData.data[idx + 2] = value;
+      imgData.data[idx + 3] = 255;
+    }
+    ctx.putImageData(imgData, 0, 0);
+    return canvas.toDataURL('image/png');
+  } catch {
+    return null;
+  }
+}
+
 
 const formatDate = (value?: string) => {
   if (!value) return 'N/A';
@@ -78,7 +194,7 @@ const formatDate = (value?: string) => {
 export default function PatientHistory() {
   const params = useLocalSearchParams<{ id?: string }>();
   const router = useRouter();
-  const { role } = useAuth();
+  const { role, currentUser } = useAuth();
   const { patients, updatePatient } = usePatients();
   const { orders } = useOrders();
   const [isEditing, setIsEditing] = useState(false);
@@ -86,6 +202,7 @@ export default function PatientHistory() {
   const [editEmail, setEditEmail] = useState('');
   const [editAddress, setEditAddress] = useState('');
   const [expandedVisitId, setExpandedVisitId] = useState<string | null>(null);
+  const [scanPreviewUri, setScanPreviewUri] = useState<string | null>(null);
 
   const patientId = Array.isArray(params.id) ? params.id[0] : params.id ?? 'unknown';
   const patient = patients.find((item) => item.id === patientId);
@@ -132,6 +249,7 @@ export default function PatientHistory() {
   };
 
   const getRangeLabel = (order: Order, test: Order['tests'][number]) => {
+    if (isImagingTest(test)) return '';
     const rows = getStoredResultRows(order.id, test.id);
     if (rows.length === 0) return 'Range: N/A';
     const abnormal = rows.find((row) => {
@@ -173,12 +291,80 @@ export default function PatientHistory() {
     downloadReportPdf(order, getTestResult);
   };
 
+  const viewScan = async (order: Order) => {
+    if (typeof window !== 'undefined') {
+      const openUri = async (uri: string) => {
+        if (isDicomUri(uri)) {
+          const preview = await renderDicomToPreviewUri(uri);
+          if (preview) {
+            setScanPreviewUri(preview);
+            return true;
+          }
+          return false;
+        }
+        if (isPreviewableImageUri(uri)) {
+          setScanPreviewUri(uri);
+          return true;
+        }
+        window.open(uri, '_blank', 'noopener,noreferrer');
+        return true;
+      };
+
+      try {
+        const orderStored = window.localStorage.getItem('radiology_reports_by_order');
+        const patientStored = window.localStorage.getItem('radiology_reports_by_patient');
+        const orderReports = orderStored
+          ? (JSON.parse(orderStored) as Record<string, RadiologyReport[]>)[order.id] ?? []
+          : [];
+        const patientReports = patientStored
+          ? (JSON.parse(patientStored) as Record<string, RadiologyReport[]>)[patientId] ?? []
+          : [];
+        const localReports = [...orderReports, ...patientReports.filter((report) => report.orderId === order.id)];
+        const localUris = localReports.flatMap((report) => [
+          ...(report.scans?.dicoms?.map((item) => item.sourceUri ?? item.previewUri ?? null).filter(Boolean) as string[]),
+          ...(report.scans?.images?.map((item) => item.uri).filter(Boolean) as string[]),
+        ]);
+        for (const uri of localUris) {
+          const opened = await openUri(uri);
+          if (opened) return;
+        }
+      } catch {
+        // ignore and continue to backend lookup
+      }
+
+      try {
+        const scanOrderIds = order.tests
+          .map((test) => parseScanOrderId(test.id))
+          .filter((value): value is number => value !== null);
+        if (scanOrderIds.length > 0) {
+          const responses = await Promise.all(
+            scanOrderIds.map((scanOrderId) => apiRequest<ApiScanResult[]>(`/api/v1/scan-results/?scan_order=${scanOrderId}`)),
+          );
+          const backendUris = responses
+            .flat()
+            .sort((a, b) => (b.reported_at ?? '').localeCompare(a.reported_at ?? ''))
+            .map((item) => toMediaUrl(item.image_file))
+            .filter((uri): uri is string => !!uri);
+          for (const uri of backendUris) {
+            const opened = await openUri(uri);
+            if (opened) return;
+          }
+        }
+      } catch {
+        // ignore and show feedback below
+      }
+    }
+
+    Alert.alert('No scan file found', 'No uploaded scan is saved for this patient order yet.');
+  };
+
   const viewReport = (order: Order) => {
     openReportPreview(order, getTestResult);
   };
 
   const printInvoice = (order: Order) => {
     if (typeof window === 'undefined') return;
+    const preparedBy = order.bookedBySignature || buildUserSignature(currentUser);
     const invoiceHtml = `
       <html>
         <head>
@@ -199,6 +385,7 @@ export default function PatientHistory() {
           <div class="muted">Order #${order.id}</div>
           <div class="muted">Date: ${order.date}</div>
           <div class="muted">Patient: ${order.patientName}</div>
+          <div class="muted">Prepared By: ${preparedBy}</div>
 
           <table>
             <thead>
@@ -220,6 +407,7 @@ export default function PatientHistory() {
             <div class="summary-row"><span>Discount (${order.discountPercent ?? 0}%)</span><span>${order.discount} EGP</span></div>
             <div class="summary-row total"><span>Total</span><span>${order.total} EGP</span></div>
             <div class="summary-row"><span>Payment Method</span><span>${order.paymentMethod}</span></div>
+            <div class="summary-row"><span>Prepared By</span><span>${preparedBy}</span></div>
           </div>
         </body>
       </html>
@@ -350,20 +538,23 @@ export default function PatientHistory() {
                   <Text style={styles.visitSummary}>{order.tests.map((test) => test.name).join(', ')}</Text>
                   {expandedVisitId === order.id ? (
                     <View style={styles.expandBody}>
-                      {order.tests.map((test) => (
-                        <View key={test.id} style={styles.testRow}>
-                          <View>
-                            <Text style={styles.testName}>{test.name}</Text>
-                            <Text style={styles.testMeta}>Sample: {test.sample}</Text>
+                      {order.tests.map((test) => {
+                        const rangeLabel = getRangeLabel(order, test);
+                        return (
+                          <View key={test.id} style={styles.testRow}>
+                            <View>
+                              <Text style={styles.testName}>{test.name}</Text>
+                              <Text style={styles.testMeta}>Sample: {test.sample}</Text>
+                            </View>
+                            <View style={styles.testRight}>
+                              <Text style={styles.testMeta}>Price: {test.price}</Text>
+                              <Text style={styles.testResult}>{getTestResult(order, test)}</Text>
+                              {rangeLabel ? <Text style={styles.testMeta}>{rangeLabel}</Text> : null}
+                              {isAbnormalResult(order, test) ? <View style={styles.flagDot} /> : null}
+                            </View>
                           </View>
-                          <View style={styles.testRight}>
-                            <Text style={styles.testMeta}>Price: {test.price}</Text>
-                            <Text style={styles.testResult}>{getTestResult(order, test)}</Text>
-                            <Text style={styles.testMeta}>{getRangeLabel(order, test)}</Text>
-                            {isAbnormalResult(order, test) ? <View style={styles.flagDot} /> : null}
-                          </View>
-                        </View>
-                      ))}
+                        );
+                      })}
                       {role === 'receptionist' ? (
                         <View style={styles.invoiceActions}>
                           <Pressable
@@ -372,9 +563,15 @@ export default function PatientHistory() {
                           >
                             <Text style={styles.outlineActionText}>View Invoice</Text>
                           </Pressable>
-                          <Pressable style={styles.solidAction} onPress={() => printResult(order)}>
-                            <Text style={styles.solidActionText}>Print Result</Text>
-                          </Pressable>
+                          {isImagingOrder(order) ? (
+                            <Pressable style={styles.solidAction} onPress={() => void viewScan(order)}>
+                              <Text style={styles.solidActionText}>View Scan</Text>
+                            </Pressable>
+                          ) : (
+                            <Pressable style={styles.solidAction} onPress={() => printResult(order)}>
+                              <Text style={styles.solidActionText}>Print Result</Text>
+                            </Pressable>
+                          )}
                           <Pressable style={styles.solidAction} onPress={() => printInvoice(order)}>
                             <Text style={styles.solidActionText}>Print Invoice</Text>
                           </Pressable>
@@ -424,7 +621,14 @@ export default function PatientHistory() {
                   <View />
                 </View>
                 <View style={styles.reportActions}>
-                  <Pressable style={styles.reportButton} onPress={() => viewReport(latestReadyReport)}>
+                  <Pressable
+                    style={styles.reportButton}
+                    onPress={() =>
+                      isImagingOrder(latestReadyReport)
+                        ? void viewScan(latestReadyReport)
+                        : viewReport(latestReadyReport)
+                    }
+                  >
                     <Text style={styles.reportButtonText}>View</Text>
                   </Pressable>
                   <Pressable style={styles.solidAction} onPress={() => downloadReport(latestReadyReport)}>
@@ -448,7 +652,10 @@ export default function PatientHistory() {
                         <Text style={styles.reportMeta}>{formatDate(order.date)} - {order.invoiceId}</Text>
                       </View>
                       <View style={styles.reportActionsInline}>
-                        <Pressable style={styles.reportButtonOutline} onPress={() => viewReport(order)}>
+                        <Pressable
+                          style={styles.reportButtonOutline}
+                          onPress={() => (isImagingOrder(order) ? void viewScan(order) : viewReport(order))}
+                        >
                           <Text style={styles.reportButtonOutlineText}>View</Text>
                         </Pressable>
                       </View>
@@ -461,6 +668,22 @@ export default function PatientHistory() {
 
         </View>
       </View>
+
+      <Modal visible={!!scanPreviewUri} transparent animationType="fade" onRequestClose={() => setScanPreviewUri(null)}>
+        <Pressable style={styles.modalBackdrop} onPress={() => setScanPreviewUri(null)}>
+          <Pressable style={styles.scanPreviewCard} onPress={() => null}>
+            <View style={styles.scanPreviewHeader}>
+              <Text style={styles.modalTitle}>Scan Preview</Text>
+              <Pressable style={styles.scanPreviewClose} onPress={() => setScanPreviewUri(null)}>
+                <Text style={styles.scanPreviewCloseText}>Close</Text>
+              </Pressable>
+            </View>
+            {scanPreviewUri ? (
+              <Image source={{ uri: scanPreviewUri }} style={styles.scanPreviewImage} resizeMode="contain" />
+            ) : null}
+          </Pressable>
+        </Pressable>
+      </Modal>
 
       <Modal visible={isEditing} transparent animationType="fade" onRequestClose={() => setIsEditing(false)}>
         <Pressable style={styles.modalBackdrop} onPress={() => setIsEditing(false)}>
@@ -874,6 +1097,43 @@ const styles = StyleSheet.create({
     width: '100%',
     maxWidth: 760,
     maxHeight: '88%',
+  },
+  scanPreviewCard: {
+    backgroundColor: theme.colors.card,
+    borderRadius: theme.radius.lg,
+    padding: theme.spacing.md,
+    gap: theme.spacing.md,
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+    width: '100%',
+    maxWidth: 980,
+    height: '88%',
+  },
+  scanPreviewHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: theme.spacing.sm,
+  },
+  scanPreviewClose: {
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+    borderRadius: theme.radius.md,
+    paddingHorizontal: theme.spacing.md,
+    paddingVertical: theme.spacing.xs,
+  },
+  scanPreviewCloseText: {
+    fontFamily: theme.font.heading,
+    fontSize: 11,
+    color: theme.colors.ink,
+    textTransform: 'uppercase',
+    letterSpacing: 0.8,
+  },
+  scanPreviewImage: {
+    flex: 1,
+    width: '100%',
+    backgroundColor: '#EEF2F7',
+    borderRadius: theme.radius.md,
   },
   modalTitle: {
     fontFamily: theme.font.heading,

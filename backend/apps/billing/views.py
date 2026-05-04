@@ -3,24 +3,25 @@ from rest_framework import viewsets
 from common.mixins import AuditLogMixin, FilteredQuerysetMixin
 from common.permissions import RoleBasedPermission
 
-from .models import Invoice, Payment
-from .serializers import InvoiceSerializer, PaymentSerializer
+from .models import InsuranceProvider, Invoice, Payment
+from .serializers import InsuranceProviderSerializer, InvoiceSerializer, PaymentSerializer
 
 ROLE_MAP = {
-    'users': ['DOCTOR'],
-    'patients': ['DOCTOR', 'RECEPTIONIST'],
-    'appointments': ['DOCTOR', 'RECEPTIONIST'],
-    'lab-test-types': ['LAB_TECH', 'DOCTOR'],
-    'lab-test-orders': ['LAB_TECH', 'DOCTOR'],
-    'lab-results': ['LAB_TECH', 'DOCTOR'],
-    'scan-types': ['LAB_TECH', 'DOCTOR'],
-    'scan-orders': ['LAB_TECH', 'DOCTOR'],
-    'scan-results': ['LAB_TECH', 'DOCTOR'],
+    'users': ['LAB_TECH', 'RECEPTIONIST'],
+    'patients': ['LAB_TECH', 'RECEPTIONIST'],
+    'appointments': ['LAB_TECH', 'RECEPTIONIST'],
+    'lab-test-types': ['LAB_TECH'],
+    'lab-test-orders': ['LAB_TECH'],
+    'lab-results': ['LAB_TECH'],
+    'scan-types': ['LAB_TECH'],
+    'scan-orders': ['LAB_TECH'],
+    'scan-results': ['LAB_TECH', 'RECEPTIONIST'],
     'inventory-items': ['RECEPTIONIST', 'LAB_TECH'],
     'inventory-transactions': ['RECEPTIONIST', 'LAB_TECH'],
     'invoices': ['RECEPTIONIST'],
     'payments': ['RECEPTIONIST'],
-    'activity-log': ['DOCTOR'],
+    'insurance-providers': ['RECEPTIONIST'],
+    'activity-log': ['LAB_TECH'],
 }
 
 RoleBasedPermission.role_map = ROLE_MAP
@@ -47,3 +48,16 @@ class PaymentViewSet(AuditLogMixin, FilteredQuerysetMixin, viewsets.ModelViewSet
         "method": "method",
     }
     date_fields = ["paid_at"]
+
+
+class InsuranceProviderViewSet(AuditLogMixin, FilteredQuerysetMixin, viewsets.ModelViewSet):
+    permission_classes = [RoleBasedPermission]
+    queryset = InsuranceProvider.objects.all().order_by('name')
+    serializer_class = InsuranceProviderSerializer
+    exact_filters = {
+        "is_active": "is_active",
+        "name": "name",
+    }
+
+
+

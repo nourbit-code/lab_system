@@ -8,8 +8,8 @@ from rest_framework.routers import DefaultRouter
 from apps.accounts.views import CsrfView, LoginView, LogoutView, MeView, UserViewSet
 from apps.appointments.views import AppointmentViewSet
 from apps.audit.views import ActivityLogViewSet
-from apps.billing.views import InvoiceViewSet, PaymentViewSet
-from apps.inventory.views import InventoryItemViewSet, InventoryTransactionViewSet
+from apps.billing.views import InsuranceProviderViewSet, InvoiceViewSet, PaymentViewSet
+from apps.inventory.views import InventoryItemViewSet, InventoryPurchaseOrderViewSet, InventoryTransactionViewSet
 from apps.lab.views import LabResultViewSet, LabTestOrderViewSet, LabTestTypeViewSet
 from apps.patients.views import PatientViewSet
 from apps.scans.views import ScanOrderViewSet, ScanResultViewSet, ScanTypeViewSet
@@ -37,8 +37,10 @@ router.register(r"scan-orders", ScanOrderViewSet)
 router.register(r"scan-results", ScanResultViewSet)
 router.register(r"inventory-items", InventoryItemViewSet)
 router.register(r"inventory-transactions", InventoryTransactionViewSet)
+router.register(r"inventory-purchase-orders", InventoryPurchaseOrderViewSet)
 router.register(r"invoices", InvoiceViewSet)
 router.register(r"payments", PaymentViewSet)
+router.register(r"insurance-providers", InsuranceProviderViewSet)
 router.register(r"activity-log", ActivityLogViewSet)
 
 urlpatterns = [

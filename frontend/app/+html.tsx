@@ -40,6 +40,8 @@ body {
 
 .clinic-date-input {
   width: 100%;
+  box-sizing: border-box;
+  display: block;
   border: 1px solid #E6EAF0;
   border-radius: 16px;
   padding: 12px 16px;

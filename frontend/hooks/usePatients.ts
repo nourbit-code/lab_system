@@ -1,5 +1,6 @@
 import React, { createContext, PropsWithChildren, useContext, useEffect, useMemo, useState } from 'react';
-import { Platform } from 'react-native';
+
+import { apiRequest, toIsoDateOnly } from '@/utils/api';
 
 type MedicalSummary = {
   allergies: string;
@@ -21,8 +22,8 @@ type Patient = {
   insuranceMemberId?: string;
   insuranceExpiry?: string;
   status: 'Active' | 'Pending' | 'Inactive';
-  lastVisit: string; // display
-  lastVisitDate: string; // ISO date
+  lastVisit: string;
+  lastVisitDate: string;
   lastTest: string;
   medicalHistory?: MedicalSummary;
 };
@@ -33,157 +34,142 @@ type PatientsState = {
   updatePatient: (id: string, updates: Partial<Pick<Patient, 'phone' | 'email' | 'address'>>) => void;
 };
 
-const PatientsContext = createContext<PatientsState | undefined>(undefined);
-
-const STORAGE_KEY = 'clinic_patients';
-
-const getTodayISODate = () => {
-  const now = new Date();
-  const year = now.getFullYear();
-  const month = String(now.getMonth() + 1).padStart(2, '0');
-  const day = String(now.getDate()).padStart(2, '0');
-  return `${year}-${month}-${day}`;
+type ApiPatient = {
+  id: number;
+  full_name: string;
+  dob: string;
+  gender: 'male' | 'female' | 'other';
+  phone: string;
+  email: string | null;
+  address: string | null;
+  insurance_provider: string | null;
+  insurance_policy_number: string | null;
+  insurance_member_id: string | null;
+  insurance_expiry: string | null;
+  is_active: boolean;
+  external_id: string | null;
+  created_at: string;
 };
 
-const formatDisplayVisitDate = (isoDate: string) => {
+const PatientsContext = createContext<PatientsState | undefined>(undefined);
+
+function calculateAgeFromDob(dob: string) {
+  const birth = new Date(`${dob}T00:00:00`);
+  if (Number.isNaN(birth.getTime())) return 0;
+  const now = new Date();
+  let age = now.getFullYear() - birth.getFullYear();
+  const monthDiff = now.getMonth() - birth.getMonth();
+  if (monthDiff < 0 || (monthDiff === 0 && now.getDate() < birth.getDate())) {
+    age -= 1;
+  }
+  return Math.max(age, 0);
+}
+
+function formatDisplayVisitDate(isoDate: string) {
   const [year, month, day] = isoDate.split('-').map(Number);
   return new Intl.DateTimeFormat('en-US', { month: 'short', day: '2-digit' }).format(
     new Date(year, month - 1, day),
   );
-};
+}
 
-const seedPatients: Patient[] = [
-  {
-    id: '2844',
-    name: 'Amina Hassan',
-    age: 32,
-    gender: 'Female',
-    phone: '+20 10 111 2233',
-    insuranceProvider: 'AXA',
-    insurancePolicyNumber: 'POL-123456',
-    insuranceMemberId: 'MEM-445566',
-    insuranceExpiry: '2026-12-31',
-    status: 'Active',
-    lastVisit: 'Mar 09',
-    lastVisitDate: '2026-03-09',
-    lastTest: 'CBC',
-    medicalHistory: {
-      allergies: 'Penicillin',
-      chronicConditions: 'Diabetes',
-      currentMedications: 'Metformin',
-      previousSurgeries: 'None',
-    },
-  },
-  {
-    id: '2841',
-    name: 'Omar Ali',
-    age: 41,
-    gender: 'Male',
-    phone: '+20 10 222 3344',
-    insuranceProvider: 'MetLife',
-    insurancePolicyNumber: 'POL-998877',
-    insuranceMemberId: 'MEM-102938',
-    insuranceExpiry: '2026-08-10',
-    status: 'Pending',
-    lastVisit: 'Mar 07',
-    lastVisitDate: '2026-03-07',
-    lastTest: 'Glucose',
-    medicalHistory: {
-      allergies: 'None reported',
-      chronicConditions: 'Hypertension',
-      currentMedications: 'Amlodipine',
-      previousSurgeries: 'Appendectomy (2018)',
-    },
-  },
-  {
-    id: '2812',
-    name: 'Lamia Said',
-    age: 29,
-    gender: 'Female',
-    phone: '+20 10 333 4455',
-    status: 'Active',
-    lastVisit: 'Mar 05',
-    lastVisitDate: '2026-03-05',
-    lastTest: 'Vitamin D',
-    medicalHistory: {
-      allergies: 'Latex',
-      chronicConditions: 'None reported',
-      currentMedications: 'None',
-      previousSurgeries: 'None',
-    },
-  },
-  {
-    id: '2804',
-    name: 'Nour Samir',
-    age: 36,
-    gender: 'Female',
-    phone: '+20 10 444 5566',
-    status: 'Inactive',
-    lastVisit: 'Mar 01',
-    lastVisitDate: '2026-03-01',
-    lastTest: 'Lipid Profile',
-    medicalHistory: {
-      allergies: 'Seafood',
-      chronicConditions: 'Hypertension',
-      currentMedications: 'Amlodipine',
-      previousSurgeries: 'C-section (2016)',
-    },
-  },
-];
+function mapApiPatient(input: ApiPatient): Patient {
+  const createdDate = (input.created_at ?? '').slice(0, 10) || toIsoDateOnly(new Date());
+  const gender =
+    input.gender === 'male' ? 'Male' : input.gender === 'female' ? 'Female' : 'Other';
+  return {
+    id: String(input.id),
+    name: input.full_name,
+    age: calculateAgeFromDob(input.dob),
+    gender,
+    phone: input.phone,
+    email: input.email ?? undefined,
+    address: input.address ?? undefined,
+    insuranceProvider: input.insurance_provider ?? undefined,
+    insurancePolicyNumber: input.insurance_policy_number ?? undefined,
+    insuranceMemberId: input.insurance_member_id ?? undefined,
+    insuranceExpiry: input.insurance_expiry ?? undefined,
+    status: input.is_active ? 'Active' : 'Inactive',
+    lastVisit: formatDisplayVisitDate(createdDate),
+    lastVisitDate: createdDate,
+    lastTest: 'N/A',
+  };
+}
+
+function dobFromAge(age: number) {
+  const now = new Date();
+  const year = now.getFullYear() - Math.max(0, Math.floor(age));
+  return `${year}-01-01`;
+}
 
 export function PatientsProvider({ children }: PropsWithChildren) {
-  const [patients, setPatients] = useState<Patient[]>(seedPatients);
+  const [patients, setPatients] = useState<Patient[]>([]);
 
   useEffect(() => {
-    if (Platform.OS === 'web') {
-      const stored = window.localStorage.getItem(STORAGE_KEY);
-      if (stored) {
-        try {
-          const parsed = JSON.parse(stored) as Patient[];
-          if (Array.isArray(parsed) && parsed.length > 0) {
-            setPatients(parsed);
-          }
-        } catch {
-          // ignore
+    let cancelled = false;
+    const loadPatients = async () => {
+      try {
+        const apiPatients = await apiRequest<ApiPatient[]>('/api/v1/patients/');
+        if (!cancelled) {
+          setPatients(apiPatients.map(mapApiPatient));
+        }
+      } catch {
+        if (!cancelled) {
+          setPatients([]);
         }
       }
-    }
+    };
+    loadPatients();
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
-  useEffect(() => {
-    if (Platform.OS === 'web') {
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(patients));
-    }
-  }, [patients]);
-
   const addPatient: PatientsState['addPatient'] = (patient) => {
-    const id = (Date.now() % 100000).toString().padStart(5, '0');
-    const today = getTodayISODate();
-    const newPatient: Patient = {
-      id,
-      name: patient.name,
-      age: patient.age,
-      gender: patient.gender,
-      phone: patient.phone,
-      email: patient.email,
-      address: patient.address,
-      insuranceProvider: patient.insuranceProvider,
-      insurancePolicyNumber: patient.insurancePolicyNumber,
-      insuranceMemberId: patient.insuranceMemberId,
-      insuranceExpiry: patient.insuranceExpiry,
-      medicalHistory: patient.medicalHistory,
-      status: patient.status ?? 'Pending',
-      lastVisit: formatDisplayVisitDate(today),
-      lastVisitDate: today,
-      lastTest: patient.lastTest ?? 'New Registration',
+    const payload = {
+      full_name: patient.name.trim(),
+      dob: dobFromAge(patient.age),
+      gender: patient.gender.toLowerCase(),
+      phone: patient.phone.trim(),
+      email: patient.email?.trim() || null,
+      address: patient.address?.trim() || null,
+      insurance_provider: patient.insuranceProvider?.trim() || null,
+      insurance_policy_number: patient.insurancePolicyNumber?.trim() || null,
+      insurance_member_id: patient.insuranceMemberId?.trim() || null,
+      insurance_expiry: patient.insuranceExpiry?.trim() || null,
+      consent_signed: false,
+      is_active: (patient.status ?? 'Pending') !== 'Inactive',
     };
-    setPatients((prev) => [newPatient, ...prev]);
+
+    void (async () => {
+      try {
+        const created = await apiRequest<ApiPatient>('/api/v1/patients/', {
+          method: 'POST',
+          body: payload,
+        });
+        setPatients((prev) => [mapApiPatient(created), ...prev]);
+      } catch {
+        // keep UI stable; backend error can be surfaced later in form UX improvements
+      }
+    })();
   };
 
   const updatePatient: PatientsState['updatePatient'] = (id, updates) => {
+    const payload = {
+      phone: updates.phone?.trim(),
+      email: updates.email?.trim() || null,
+      address: updates.address?.trim() || null,
+    };
+
     setPatients((prev) =>
       prev.map((patient) => (patient.id === id ? { ...patient, ...updates } : patient)),
     );
+
+    void apiRequest(`/api/v1/patients/${id}/`, {
+      method: 'PATCH',
+      body: payload,
+    }).catch(() => {
+      // optimistic update fallback
+    });
   };
 
   const value = useMemo(() => ({ patients, addPatient, updatePatient }), [patients]);

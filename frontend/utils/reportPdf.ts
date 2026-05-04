@@ -3,12 +3,15 @@ import type { Order } from '@/hooks/useOrders';
 const SAMPLES_KEY = 'lab_samples_by_order';
 const TESTS_BY_SAMPLE_KEY = 'lab_tests_by_sample';
 const RESULTS_BY_SAMPLE_KEY = 'lab_results_by_sample';
+const RESULTS_META_KEY = 'lab_results_meta_by_order';
 
 type ResultRow = {
   parameter: string;
   unit: string;
   min: number;
   max: number;
+  criticalLow?: number;
+  criticalHigh?: number;
   value: string;
 };
 
@@ -25,6 +28,11 @@ type StoredPatient = {
   age: number;
   gender: string;
   phone: string;
+};
+
+type StoredResultMeta = {
+  signedBy?: string;
+  savedAt?: string;
 };
 
 function getStoredResultRows(orderId: string, testId: string) {
@@ -76,6 +84,32 @@ function getSamplesByOrder(orderId: string) {
   }
 }
 
+function getResultMetaLookupKeys(order: Order) {
+  const keys: string[] = [];
+  if (order.id && order.patientId && order.date) {
+    keys.push(`${order.id}::${order.patientId}::${order.date}`);
+  }
+  keys.push(order.id);
+  return Array.from(new Set(keys));
+}
+
+function getStoredResultMeta(order: Order) {
+  if (typeof window === 'undefined') return undefined as StoredResultMeta | undefined;
+  try {
+    const stored = window.localStorage.getItem(RESULTS_META_KEY);
+    if (!stored) return undefined;
+    const parsed = JSON.parse(stored) as Record<string, StoredResultMeta>;
+    const keys = getResultMetaLookupKeys(order);
+    for (const key of keys) {
+      const meta = parsed[key];
+      if (meta) return meta;
+    }
+    return undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function sampleLabel(sample?: StoredSample) {
   if (!sample) return '-';
   const specimen = sample.specimenType ?? '-';
@@ -89,6 +123,8 @@ function getFlag(row: ResultRow) {
   if (!Number.isFinite(parsed)) return '-';
   const hasRange = Number.isFinite(row.min) && Number.isFinite(row.max) && (row.min !== 0 || row.max !== 0);
   if (!hasRange) return '-';
+  if (Number.isFinite(row.criticalLow) && parsed <= Number(row.criticalLow)) return 'Critical';
+  if (Number.isFinite(row.criticalHigh) && parsed >= Number(row.criticalHigh)) return 'Critical';
   if (parsed < row.min) return 'Low';
   if (parsed > row.max) return 'High';
   return 'Normal';
@@ -98,6 +134,16 @@ function buildReportHtml(order: Order, getTestResult: (order: Order, test: Order
   const patient = getPatientRecord(order.patientId);
   const samples = getSamplesByOrder(order.id);
   const firstSample = samples[0];
+  const resultMeta = getStoredResultMeta(order);
+  const completedBy =
+    order.completedByTechName?.trim()
+      ? (
+          order.completedByTechUserId?.trim()
+            ? `${order.completedByTechName} (Lab Technician - ${order.completedByTechUserId})`
+            : order.completedByTechName
+        )
+      : '';
+  const verifiedBy = completedBy || resultMeta?.signedBy?.trim() || 'Unknown User';
 
   const testsHtml = order.tests
     .map((test) => {
@@ -162,24 +208,25 @@ function buildReportHtml(order: Order, getTestResult: (order: Order, test: Order
           body { font-family: Arial, sans-serif; padding: 24px; }
           h2 { margin: 0 0 8px; }
           h3 { margin: 16px 0 6px; }
+          .meta-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 24px; margin-bottom: 8px; }
+          .meta-item { font-size: 12px; }
           table { width: 100%; border-collapse: collapse; margin-top: 6px; }
           th, td { border: 1px solid #ccc; padding: 6px; font-size: 12px; text-align: left; }
-          .meta { margin-bottom: 12px; display: grid; grid-template-columns: 1fr 1fr; gap: 4px 24px; }
-          .meta div { font-size: 12px; margin: 0; }
         </style>
       </head>
       <body>
         <h2>Lab Report</h2>
-        <div class="meta">
-          <div>Patient: ${patient?.name ?? order.patientName}</div>
-          <div>Age: ${patient?.age ?? '-'}</div>
-          <div>Gender: ${patient?.gender ?? '-'}</div>
-          <div>Number: ${patient?.phone ?? order.patientId ?? '-'}</div>
-          <div>Order: ${order.id}</div>
-          <div>Sample: ${firstSample?.id ?? '-'}</div>
-          <div>Specimen: ${sampleLabel(firstSample)}</div>
+        <div class="meta-grid">
+          <div class="meta-item">Patient: ${patient?.name ?? order.patientName}</div>
+          <div class="meta-item">Age: ${patient?.age ?? '-'}</div>
+          <div class="meta-item">Gender: ${patient?.gender ?? '-'}</div>
+          <div class="meta-item">Number: ${patient?.phone ?? order.patientId ?? '-'}</div>
+          <div class="meta-item">Order: ${order.id}</div>
+          <div class="meta-item">Sample: ${firstSample?.id ?? '-'}</div>
+          <div class="meta-item">Specimen: ${sampleLabel(firstSample)}</div>
         </div>
         ${testsHtml}
+        <div class="meta-item" style="margin-top: 12px; font-weight: 700;">Verified By: ${verifiedBy}</div>
       </body>
     </html>
   `;

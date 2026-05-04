@@ -1,6 +1,6 @@
 from rest_framework import serializers
 
-from .models import Invoice, Payment
+from .models import InsuranceProvider, Invoice, Payment
 
 
 class InvoiceSerializer(serializers.ModelSerializer):
@@ -12,4 +12,10 @@ class InvoiceSerializer(serializers.ModelSerializer):
 class PaymentSerializer(serializers.ModelSerializer):
     class Meta:
         model = Payment
+        fields = '__all__'
+
+
+class InsuranceProviderSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = InsuranceProvider
         fields = '__all__'

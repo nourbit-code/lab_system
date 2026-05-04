@@ -29,6 +29,7 @@ export function TextInputField({
         placeholderTextColor={theme.colors.slate}
         value={value}
         onChangeText={onChangeText}
+        accessibilityLabel={label}
         secureTextEntry={secureTextEntry}
         editable={editable}
         keyboardType={keyboardType}

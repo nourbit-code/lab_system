@@ -14,7 +14,11 @@ class Patient(models.Model):
     phone = models.CharField(max_length=30)
     email = models.EmailField(blank=True, null=True)
     address = models.TextField(blank=True, null=True)
-    primary_doctor = models.ForeignKey(
+    insurance_provider = models.CharField(max_length=120, blank=True, null=True)
+    insurance_policy_number = models.CharField(max_length=120, blank=True, null=True)
+    insurance_member_id = models.CharField(max_length=120, blank=True, null=True)
+    insurance_expiry = models.DateField(blank=True, null=True)
+    primary_lab_tech = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.SET_NULL,
         null=True,
@@ -29,3 +33,13 @@ class Patient(models.Model):
 
     def __str__(self) -> str:
         return self.full_name
+
+    # Backward-compat alias while code and clients migrate from old naming.
+    @property
+    def primary_doctor(self):
+        return self.primary_lab_tech
+
+    @primary_doctor.setter
+    def primary_doctor(self, value):
+        self.primary_lab_tech = value
+

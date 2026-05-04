@@ -1,5 +1,5 @@
 import { useMemo, useState, useEffect } from 'react';
-import { StyleSheet, Text, TextInput, View, Pressable, Platform } from 'react-native';
+import { Alert, StyleSheet, Text, TextInput, View, Pressable, Platform } from 'react-native';
 import { useLocalSearchParams, useRouter, type Href } from 'expo-router';
 
 import { DashboardLayout } from '@/components/layouts/DashboardLayout';
@@ -9,8 +9,10 @@ import { SelectField } from '@/components/ui/SelectField';
 import { ConfirmModal } from '@/components/ui/ConfirmModal';
 import { TextInputField } from '@/components/ui/TextInputField';
 import { theme } from '@/constants/theme';
+import { useAuth } from '@/hooks/useAuth';
 import { useOrders, Order } from '@/hooks/useOrders';
 import { useInventory } from '@/hooks/useInventory';
+import { apiRequest } from '@/utils/api';
 
 type TemplateRow = {
   parameter: string;
@@ -96,6 +98,7 @@ type SpecimenDetails = {
 };
 
 const SPECIMEN_STORAGE_KEY = 'lab_specimen_by_order';
+type ApiLabResult = { id: number; lab_test_order: number };
 
 function flagValue(value: number | null, row: TemplateRow): Flag {
   if (value === null || Number.isNaN(value)) return 'Normal';
@@ -110,14 +113,35 @@ function storageKey(orderId?: string, testId?: string) {
   return `lab_result_${orderId ?? 'new'}_${testId ?? 'unknown'}`;
 }
 
+function parseLabTestOrderId(testId?: string) {
+  const match = /^lab-(\d+)$/i.exec((testId ?? '').trim());
+  if (!match) return null;
+  const parsed = Number(match[1]);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function resolveTemplateId(test?: { id?: string; name?: string }): TemplateId | null {
+  const id = (test?.id ?? '').trim().toLowerCase();
+  const name = (test?.name ?? '').trim().toLowerCase();
+  const haystack = `${id} ${name}`;
+  if (id === 'cbc' || haystack.includes('complete blood count') || haystack.includes('cbc')) return 'cbc';
+  if (id === 'glucose' || haystack.includes('glucose')) return 'glucose';
+  if (id === 'vitamin-d' || haystack.includes('vitamin d')) return 'vitamin-d';
+  if (id === 'lipid' || haystack.includes('lipid')) return 'lipid';
+  return null;
+}
+
 export default function ResultsEntry() {
   const router = useRouter();
   const params = useLocalSearchParams<{ orderId?: string; testId?: string; patient?: string }>();
+  const { currentUser } = useAuth();
   const { orders, updateOrderStatus } = useOrders();
   const { consumeItems } = useInventory();
   const activeOrder = orders.find((order) => order.id === params.orderId) as Order | undefined;
+  const activeOrderTest = activeOrder?.tests.find((test) => test.id === params.testId) ?? activeOrder?.tests[0];
 
-  const defaultTemplateId = (params.testId as TemplateId) ?? 'cbc';
+  const defaultTemplateId =
+    resolveTemplateId({ id: params.testId, name: activeOrderTest?.name }) ?? 'cbc';
   const [templateId, setTemplateId] = useState<TemplateId>(defaultTemplateId);
   const template = useMemo(() => templates.find((t) => t.id === templateId)!, [templateId]);
   const [rows, setRows] = useState<ResultRow[]>(
@@ -176,22 +200,67 @@ export default function ResultsEntry() {
   const hasCritical = flags.some((flag) => flag === 'Critical');
 
 
-  const persist = () => {
+  const persist = async () => {
     if (Platform.OS !== 'web') return;
     const key = storageKey(params.orderId, templateId);
     window.localStorage.setItem(key, JSON.stringify(rows));
+
+    const labTestOrderId = parseLabTestOrderId(params.testId);
+    if (!labTestOrderId) return;
+
+    const payload = {
+      lab_test_order: labTestOrderId,
+      result_text: JSON.stringify({
+        test_name: template.name,
+        generated_at: new Date().toISOString(),
+        rows: rows.map((row) => ({
+          parameter: row.parameter,
+          value: row.value ?? '',
+          unit: row.unit,
+          min: row.min,
+          max: row.max,
+          flag: flagValue(row.value.trim() === '' ? null : Number(row.value), row),
+        })),
+      }),
+      normal_range: rows
+        .map((row) => `${row.parameter}: ${row.min}-${row.max}`)
+        .join(' | '),
+      reported_at: new Date().toISOString(),
+      source_system: 'frontend_results_entry',
+    };
+
+    const existing = await apiRequest<ApiLabResult[]>(`/api/v1/lab-results/?lab_test_order=${labTestOrderId}`);
+    if (existing.length > 0) {
+      await apiRequest(`/api/v1/lab-results/${existing[0].id}/`, {
+        method: 'PATCH',
+        body: payload,
+      });
+    } else {
+      await apiRequest('/api/v1/lab-results/', {
+        method: 'POST',
+        body: payload,
+      });
+    }
   };
 
-  const handleSubmit = () => {
+  const handleSubmit = async () => {
     if (hasCritical) {
       setShowCriticalConfirm(true);
       return;
     }
-    persist();
+    try {
+      await persist();
+    } catch {
+      Alert.alert('Save failed', 'Could not save results to the database. Please try again.');
+    }
   };
 
-  const confirmCritical = () => {
-    persist();
+  const confirmCritical = async () => {
+    try {
+      await persist();
+    } catch {
+      Alert.alert('Save failed', 'Could not save results to the database. Please try again.');
+    }
     setShowCriticalConfirm(false);
   };
 
@@ -218,7 +287,10 @@ export default function ResultsEntry() {
     if (templateId === 'lipid') {
       consumeItems([{ id: 'INV06', quantity: 1 }, { id: 'INV03', quantity: 1 }]);
     }
-    updateOrderStatus(params.orderId, 'Completed');
+    updateOrderStatus(params.orderId, 'Completed', {
+      completedByTechName: currentUser?.name,
+      completedByTechUserId: currentUser?.id,
+    });
     router.push('/lab-tech' as Href);
   };
 
@@ -440,15 +512,22 @@ export default function ResultsEntry() {
       <FormCard>
         <Text style={styles.sectionTitle}>Technician Information</Text>
         <View style={styles.formGrid}>
-          <TextInputField label="Technician Name" value="Omar Hassan" editable={false} />
-          <TextInputField label="Technician ID" value="LAB-07" editable={false} />
+          <TextInputField label="Technician Name" value={currentUser?.name || 'Lab Technician'} editable={false} />
+          <TextInputField label="Technician ID" value={currentUser?.id || 'LAB-0000'} editable={false} />
           <TextInputField label="Result Entry Time" value={collectedAt} editable={false} />
         </View>
       </FormCard>
 
       <View style={styles.actions}>
-        <PrimaryButton label="Save Draft" onPress={persist} />
-        <PrimaryButton label="Submit Result" onPress={handleSubmit} />
+        <PrimaryButton
+          label="Save Draft"
+          onPress={() => {
+            void persist().catch(() => {
+              Alert.alert('Save failed', 'Could not save results to the database. Please try again.');
+            });
+          }}
+        />
+        <PrimaryButton label="Submit Result" onPress={() => void handleSubmit()} />
         <PrimaryButton label="Mark Test Completed" onPress={handleMarkCompleted} disabled={!hasSpecimenData} />
       </View>
 

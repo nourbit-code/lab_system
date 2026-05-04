@@ -8,6 +8,10 @@ class LabTestType(models.Model):
     category = models.CharField(max_length=100, blank=True, null=True)
     description = models.TextField(blank=True, null=True)
     default_price = models.DecimalField(max_digits=10, decimal_places=2, default=0)
+    result_unit = models.CharField(max_length=40, blank=True, null=True)
+    reference_min = models.DecimalField(max_digits=10, decimal_places=2, blank=True, null=True)
+    reference_max = models.DecimalField(max_digits=10, decimal_places=2, blank=True, null=True)
+    reference_text = models.CharField(max_length=120, blank=True, null=True)
     turnaround_hours = models.PositiveIntegerField(default=24)
     is_active = models.BooleanField(default=True)
 

@@ -31,11 +31,11 @@ def _parse_range(request, default_days=7):
 
 
 class TestsReportPermission(RoleRequired):
-    allowed_roles = ["DOCTOR", "RECEPTIONIST", "LAB_TECH"]
+    allowed_roles = ["LAB_TECH", "RECEPTIONIST"]
 
 
 class RevenueReportPermission(RoleRequired):
-    allowed_roles = ["RECEPTIONIST", "DOCTOR"]
+    allowed_roles = ["RECEPTIONIST", "LAB_TECH"]
 
 
 class InventoryReportPermission(RoleRequired):
@@ -114,3 +114,6 @@ class InventoryReportView(APIView):
     def get(self, request):
         low = InventoryItem.objects.filter(quantity__lte=models.F("reorder_level"))
         return Response({"low_stock": low.count()})
+
+
+

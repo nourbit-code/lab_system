@@ -1,5 +1,5 @@
 import { ReactNode, useEffect, useMemo, useRef, useState } from 'react';
-import { Animated, Image, Platform, Pressable, View, StyleSheet, Text } from 'react-native';
+import { Image, Platform, Pressable, View, StyleSheet, Text } from 'react-native';
 import { useRouter, type Href } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import Svg, { Circle, Defs, LinearGradient, Path, Rect, Stop, Text as SvgText } from 'react-native-svg';
@@ -12,9 +12,9 @@ import { DataTable } from '@/components/ui/DataTable';
 import { StatusBadge } from '@/components/ui/StatusBadge';
 import { PrimaryButton } from '@/components/ui/PrimaryButton';
 import { FormCard } from '@/components/ui/FormCard';
-import { FiltersBar } from '@/components/ui/FiltersBar';
 import { SearchInput } from '@/components/ui/SearchInput';
 import { theme } from '@/constants/theme';
+import { firstName, useAuth } from '@/hooks/useAuth';
 
 type PriorityLevel = 'urgent' | 'normal';
 
@@ -231,6 +231,8 @@ const formatLabel = (value: string) =>
 
 export default function LabTechDashboard() {
   const router = useRouter();
+  const { currentUser } = useAuth();
+  const welcomeName = firstName(currentUser?.name) || 'Technician';
   const [viewerSource, setViewerSource] = useState<'t1' | 't2' | 'dicom' | 'upload'>('t1');
   const [isDarkMode, setIsDarkMode] = useState(true);
   const [brightness, setBrightness] = useState(1);
@@ -281,9 +283,6 @@ export default function LabTechDashboard() {
   const dragStartRef = useRef({ x: 0, y: 0 });
   const panStartRef = useRef({ x: 0, y: 0 });
   const dragDistanceRef = useRef(0);
-  const criticalPulse = useRef(new Animated.Value(0)).current;
-  const criticalAudioRef = useRef<AudioContext | null>(null);
-  const prevCriticalRef = useRef<number>(0);
   const skipNextClickRef = useRef(false);
   const lastRecentKeyRef = useRef<string | null>(null);
   const updateImageSize = (width: number, height: number) => {
@@ -323,42 +322,6 @@ export default function LabTechDashboard() {
     completed: worklist.filter((row) => row.status === 'completed').length,
   }), [worklist]);
   const criticalAlertsCount = criticalAlerts.length;
-  const playCriticalBeep = () => {
-    if (Platform.OS !== 'web') return;
-    try {
-      const AudioCtx = (window as any).AudioContext || (window as any).webkitAudioContext;
-      if (!AudioCtx) return;
-      if (!criticalAudioRef.current) {
-        criticalAudioRef.current = new AudioCtx();
-      }
-      const ctx = criticalAudioRef.current!;
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = 'sine';
-      osc.frequency.value = 740;
-      gain.gain.value = 0.08;
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start();
-      osc.stop(ctx.currentTime + 0.14);
-    } catch {
-      // ignore audio errors
-    }
-  };
-  useEffect(() => {
-    if (criticalAlertsCount <= 0) return;
-    if (prevCriticalRef.current === 0 || criticalAlertsCount !== prevCriticalRef.current) {
-      Animated.sequence([
-        Animated.timing(criticalPulse, { toValue: 1, duration: 140, useNativeDriver: true }),
-        Animated.timing(criticalPulse, { toValue: 0, duration: 240, useNativeDriver: true }),
-        Animated.timing(criticalPulse, { toValue: 1, duration: 140, useNativeDriver: true }),
-        Animated.timing(criticalPulse, { toValue: 0, duration: 260, useNativeDriver: true }),
-      ]).start();
-      playCriticalBeep();
-    }
-    prevCriticalRef.current = criticalAlertsCount;
-  }, [criticalAlertsCount, criticalPulse]);
-
   const activeImageUri = useMemo(() => {
     if (viewerSource === 't1') return viewerAssets.t1.uri;
     if (viewerSource === 't2') return viewerAssets.t2.uri;
@@ -918,7 +881,7 @@ export default function LabTechDashboard() {
 
   return (
     <DashboardLayout
-      title="Welcome Technician"
+      title={`Welcome Technician, ${welcomeName}`}
     >
       <View style={styles.topRow}>
         <View style={styles.statsColumn}>
@@ -1361,119 +1324,6 @@ export default function LabTechDashboard() {
         </View>
       </View>
 
-      <View style={styles.mainGrid}>
-        <View style={styles.mainColumn}>
-          <View style={styles.splitGrid}>
-            <FormCard style={styles.glassCard}>
-              <SectionHeader
-                icon="map-outline"
-                title="Map"
-                action={<PrimaryButton label="Lab Director Call" onPress={() => router.push('/lab-tech/results-dashboard' as Href)} />}
-              />
-              <View style={styles.map}>
-                <MapSvg />
-              </View>
-            </FormCard>
-
-            <FormCard style={styles.glassCard}>
-              <SectionHeader icon="pulse-outline" title="Analyzer Status" />
-              <View style={styles.statusRow}>
-                <Text style={styles.statusLabel}>Hematology 01</Text>
-                <Text style={styles.statusValue}>Stable</Text>
-              </View>
-              <View style={styles.statusRow}>
-                <Text style={styles.statusLabel}>Chemistry 02</Text>
-                <Text style={styles.statusValueWarn}>Calibrating</Text>
-              </View>
-              <View style={styles.statusRow}>
-                <Text style={styles.statusLabel}>Micro 01</Text>
-                <Text style={styles.statusValue}>Stable</Text>
-              </View>
-            </FormCard>
-          </View>
-
-          <FormCard style={styles.glassCard}>
-            <SectionHeader icon="trending-up-outline" title="Predictive Clinical Trends" />
-            <View style={styles.chart}>
-              <TrendsChartSvg />
-              <View style={styles.chartBadge}>
-                <Text style={styles.chartBadgeText}>AI Velocity Alert</Text>
-              </View>
-            </View>
-          </FormCard>
-
-          <FormCard style={styles.glassCard}>
-            <SectionHeader icon="speedometer-outline" title="System Health & Inventory" />
-            <View style={styles.gaugeWrap}>
-              <GaugeSvg />
-              <View style={styles.gaugeLegend}>
-                <Text style={styles.gaugeLabel}>Reagent</Text>
-                <Text style={styles.gaugeLabelWarn}>Low Stock Alert</Text>
-              </View>
-            </View>
-          </FormCard>
-        </View>
-
-        <View style={styles.sideColumn}>
-          <Animated.View
-            style={{
-              position: 'relative',
-              transform: [
-                {
-                  scale: criticalPulse.interpolate({ inputRange: [0, 1], outputRange: [1, 1.03] }),
-                },
-              ],
-            }}
-          >
-            <FormCard>
-              <SectionHeader icon="warning-outline" title="Critical Alerts" />
-              <DataTable
-                columns={['Patient', 'Test', 'Value', 'Action']}
-                columnWidths={[140, 160, 120, 140]}
-                rows={criticalAlerts.map((alert) => [
-                  alert.patient,
-                  alert.test,
-                  alert.value,
-                  <StatusBadge key={`${alert.patient}-${alert.test}`} status={alert.status} />,
-                ])}
-                rowA11yLabels={criticalAlerts.map(
-                  (alert) =>
-                    `${alert.patient}. ${alert.test}. Value ${alert.value}. Action ready to review.`,
-                )}
-              />
-            </FormCard>
-            <Animated.View
-              pointerEvents="none"
-              style={{
-                position: 'absolute',
-                left: 0,
-                top: 0,
-                right: 0,
-                bottom: 0,
-                borderRadius: theme.radius.lg,
-                borderWidth: 1,
-                borderColor: '#DC2626',
-                opacity: criticalPulse.interpolate({ inputRange: [0, 1], outputRange: [0, 0.85] }),
-              }}
-            />
-          </Animated.View>
-
-          <FormCard>
-            <SectionHeader icon="flash-outline" title="Quick Actions" />
-            <FiltersBar>
-              <PrimaryButton
-                label="Scan Specimen"
-                tone="blue"
-                onPress={() => router.push('/lab-tech/results-dashboard' as Href)}
-              />
-              <PrimaryButton
-                label="Start Batch"
-                onPress={() => router.push('/lab-tech/results-dashboard' as Href)}
-              />
-            </FiltersBar>
-          </FormCard>
-        </View>
-      </View>
     </DashboardLayout>
   );
 }
@@ -1541,11 +1391,6 @@ const styles = StyleSheet.create({
   mainColumn: {
     flex: 2,
     minWidth: 320,
-    gap: theme.spacing.lg,
-  },
-  sideColumn: {
-    flex: 1,
-    minWidth: 260,
     gap: theme.spacing.lg,
   },
   splitGrid: {

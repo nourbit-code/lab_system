@@ -1,19 +1,30 @@
 import { useMemo, useState, useEffect } from 'react';
-import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Alert, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useLocalSearchParams, useRouter, type Href } from 'expo-router';
 
 import { DashboardLayout } from '@/components/layouts/DashboardLayout';
 import { FormCard } from '@/components/ui/FormCard';
 import { PrimaryButton } from '@/components/ui/PrimaryButton';
 import { theme } from '@/constants/theme';
+import { buildUserSignature, useAuth } from '@/hooks/useAuth';
+import { useInventory } from '@/hooks/useInventory';
 import { useOrders, type Order } from '@/hooks/useOrders';
 import { usePatients } from '@/hooks/usePatients';
+import { apiRequest } from '@/utils/api';
+import {
+  allocateConsumption,
+  buildConsumptionRowsFromTests,
+  markOrderConsumptionApplied,
+  readOrderConsumptionDraft,
+  wasOrderConsumptionApplied,
+} from '@/utils/inventoryConsumption';
 
 type TemplateRow = {
   parameter: string;
   unit: string;
   min: number;
   max: number;
+  reference?: string;
   criticalLow?: number;
   criticalHigh?: number;
 };
@@ -21,7 +32,7 @@ type TemplateRow = {
 type TemplateId = 'cbc' | 'glucose' | 'vitamin-d' | 'lipid';
 
 type Template = {
-  id: TemplateId;
+  id: string;
   name: string;
   rows: TemplateRow[];
 };
@@ -85,6 +96,24 @@ const flagMap: Record<Flag, { color: string; background: string }> = {
 const SAMPLES_KEY = 'lab_samples_by_order';
 const TESTS_BY_SAMPLE_KEY = 'lab_tests_by_sample';
 const RESULTS_BY_SAMPLE_KEY = 'lab_results_by_sample';
+const RESULTS_META_KEY = 'lab_results_meta_by_order';
+type StoredResultMeta = { signedBy?: string; savedAt?: string };
+type ApiLabResult = {
+  id: number;
+  lab_test_order: number;
+};
+
+function getResultMetaLookupKeys(order?: Order, fallbackOrderId?: string) {
+  const keys: string[] = [];
+  if (order?.id && order.patientId && order.date) {
+    keys.push(`${order.id}::${order.patientId}::${order.date}`);
+  }
+  const orderId = order?.id ?? fallbackOrderId;
+  if (orderId) {
+    keys.push(orderId);
+  }
+  return Array.from(new Set(keys));
+}
 
 function flagValue(value: number | null, row: TemplateRow): Flag {
   if (value === null || Number.isNaN(value)) return 'Normal';
@@ -103,10 +132,40 @@ function htmlFlag(value: string, row: TemplateRow): Flag {
   const numeric = value.trim() === '' ? null : Number(value);
   return flagValue(numeric, row);
 }
+
+function resolveTemplateId(test?: { id?: string; name?: string }): TemplateId | null {
+  const id = (test?.id ?? '').trim().toLowerCase();
+  const name = (test?.name ?? '').trim().toLowerCase();
+  const haystack = `${id} ${name}`;
+
+  if (id === 'cbc' || haystack.includes('complete blood count') || haystack.includes('cbc')) return 'cbc';
+  if (id === 'glucose' || haystack.includes('glucose')) return 'glucose';
+  if (id === 'vitamin-d' || haystack.includes('vitamin d')) return 'vitamin-d';
+  if (id === 'lipid' || haystack.includes('lipid')) return 'lipid';
+  return null;
+}
+
+function normalizeToken(value?: string) {
+  return String(value ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+function parseLabTestOrderId(testId: string): number | null {
+  const match = /^lab-(\d+)$/i.exec(testId.trim());
+  if (!match) return null;
+  const parsed = Number(match[1]);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
 export default function ResultsMulti() {
   const params = useLocalSearchParams<{ orderId?: string }>();
   const router = useRouter();
+  const { currentUser } = useAuth();
   const { orders, updateOrderStatus } = useOrders();
+  const { items, consumptionTemplates, consumeItems } = useInventory();
   const { patients } = usePatients();
   const order = useMemo(
     () => orders.find((item) => item.id === params.orderId) as Order | undefined,
@@ -157,32 +216,227 @@ export default function ResultsMulti() {
     }
   }, []);
 
-  const getTemplate = (testId: string) => templates.find((t) => t.id === testId);
+  const orderTests = useMemo(() => order?.tests ?? [], [order?.tests]);
+
+  const findOrderTest = (testKey: string) => {
+    const direct = orderTests.find((item) => item.id === testKey);
+    if (direct) return direct;
+
+    const keyToken = normalizeToken(testKey);
+    if (!keyToken) return undefined;
+
+    return orderTests.find((item) => {
+      const idToken = normalizeToken(item.id);
+      const codeToken = normalizeToken(item.code);
+      const nameToken = normalizeToken(item.name);
+      return (
+        keyToken === idToken ||
+        keyToken === codeToken ||
+        keyToken === nameToken ||
+        (codeToken && (codeToken.includes(keyToken) || keyToken.includes(codeToken))) ||
+        (nameToken && (nameToken.includes(keyToken) || keyToken.includes(nameToken)))
+      );
+    });
+  };
+
+  const getTemplate = (testId: string): Template => {
+    const direct = templates.find((t) => t.id === testId);
+    if (direct) return direct;
+
+    const fromOrder = findOrderTest(testId);
+    const mappedId = resolveTemplateId({ id: fromOrder?.id ?? testId, name: fromOrder?.name ?? testId });
+    if (mappedId) {
+      const mapped = templates.find((t) => t.id === mappedId);
+      if (mapped) return mapped;
+    }
+
+    return {
+      id: `generic-${testId}`,
+      name: fromOrder?.name ?? testId,
+      rows: [
+        {
+          parameter: fromOrder?.name ?? 'Result',
+          unit: fromOrder?.unit ?? '',
+          min: typeof fromOrder?.min === 'number' ? fromOrder.min : Number.NaN,
+          max: typeof fromOrder?.max === 'number' ? fromOrder.max : Number.NaN,
+          reference: fromOrder?.reference ?? undefined,
+        },
+      ],
+    };
+  };
+
+  const fallbackTestIdsBySample = useMemo<Record<string, string[]>>(() => {
+    const mappedIds = (order?.tests ?? [])
+      .filter((test) => test.sample !== 'Imaging')
+      .map((test) => resolveTemplateId({ id: test.id, name: test.name }))
+      .filter((value): value is TemplateId => Boolean(value));
+    const uniqueIds = Array.from(new Set(mappedIds));
+    if (uniqueIds.length === 0) return {};
+
+    const next: Record<string, string[]> = {};
+    samples.forEach((sample) => {
+      next[sample.id] = uniqueIds;
+    });
+    return next;
+  }, [order?.tests, samples]);
 
   const updateValue = (sampleId: string, testId: string, rowIndex: number, value: string) => {
     setResults((prev) => {
       const currentSample = prev[sampleId] ?? {};
-      const currentRows = currentSample[testId] ?? getTemplate(testId)?.rows.map((row) => ({ ...row, value: '' })) ?? [];
+      const currentRows = currentSample[testId] ?? getTemplate(testId).rows.map((row) => ({ ...row, value: '' }));
       const nextRows = currentRows.map((row, idx) => (idx === rowIndex ? { ...row, value } : row));
       return { ...prev, [sampleId]: { ...currentSample, [testId]: nextRows } };
     });
   };
 
-  const persist = () => {
+  const persist = async () => {
     if (typeof window === 'undefined') return;
+
+    const allTestIds = new Set<string>();
+    Object.values(testsBySample).forEach((testIds) => {
+      testIds.forEach((testId) => allTestIds.add(testId));
+    });
+    Object.values(fallbackTestIdsBySample).forEach((testIds) => {
+      testIds.forEach((testId) => allTestIds.add(testId));
+    });
+
+    for (const testId of allTestIds) {
+      const matchedOrderTest = findOrderTest(testId);
+      const labTestOrderId = parseLabTestOrderId(testId) ?? parseLabTestOrderId(matchedOrderTest?.id ?? '');
+      if (!labTestOrderId) continue;
+
+      const template = getTemplate(testId);
+      const samplePayload = samples
+        .filter((sample) => {
+          const sampleTests = testsBySample[sample.id] ?? fallbackTestIdsBySample[sample.id] ?? [];
+          return sampleTests.includes(testId);
+        })
+        .map((sample) => {
+          const rows = results[sample.id]?.[testId] ?? template.rows.map((row) => ({ ...row, value: '' }));
+          return {
+            sample_id: sample.id,
+            specimen_type: sample.specimenType ?? null,
+            tube_color: sample.tubeColor ?? null,
+            volume_ml: sample.volume ?? null,
+            rows: rows.map((row) => ({
+              parameter: row.parameter,
+              value: row.value ?? '',
+              unit: row.unit || null,
+              min: Number.isFinite(row.min) ? row.min : null,
+              max: Number.isFinite(row.max) ? row.max : null,
+              reference: row.reference?.trim() || null,
+              flag: htmlFlag(row.value ?? '', row),
+            })),
+          };
+        });
+
+      const normalRangeValues = Array.from(
+        new Set(
+          samplePayload.flatMap((entry) =>
+            entry.rows
+              .map((row) => {
+                if (row.reference) return row.reference;
+                if (Number.isFinite(row.min as number) && Number.isFinite(row.max as number)) {
+                  return `${row.min}-${row.max}`;
+                }
+                return '';
+              })
+              .filter(Boolean)
+          )
+        )
+      );
+
+      const payload = {
+        lab_test_order: labTestOrderId,
+        result_text: JSON.stringify({
+          test_name: template.name,
+          generated_at: new Date().toISOString(),
+          samples: samplePayload,
+        }),
+        normal_range: normalRangeValues.join(' | ') || null,
+        reported_at: new Date().toISOString(),
+        source_system: 'frontend_results_multi',
+      };
+
+      const existing = await apiRequest<ApiLabResult[]>(`/api/v1/lab-results/?lab_test_order=${labTestOrderId}`);
+      if (existing.length > 0) {
+        await apiRequest(`/api/v1/lab-results/${existing[0].id}/`, {
+          method: 'PATCH',
+          body: payload,
+        });
+      } else {
+        await apiRequest('/api/v1/lab-results/', {
+          method: 'POST',
+          body: payload,
+        });
+      }
+    }
+
     window.localStorage.setItem(RESULTS_BY_SAMPLE_KEY, JSON.stringify(results));
+    try {
+      const stored = window.localStorage.getItem(RESULTS_META_KEY);
+      const parsed = stored ? (JSON.parse(stored) as Record<string, StoredResultMeta>) : {};
+      const metaKeys = getResultMetaLookupKeys(order, params.orderId);
+      if (metaKeys.length === 0) return;
+      parsed[metaKeys[0]] = {
+        signedBy: buildUserSignature(currentUser),
+        savedAt: new Date().toISOString(),
+      };
+      window.localStorage.setItem(RESULTS_META_KEY, JSON.stringify(parsed));
+    } catch {
+      // ignore
+    }
   };
 
-  const handleComplete = () => {
+  const handleComplete = async () => {
     if (!params.orderId) return;
-    persist();
-    updateOrderStatus(params.orderId, 'Completed');
+    try {
+      await persist();
+    } catch {
+      Alert.alert('Save failed', 'Could not save results to the database. Please try again.');
+      return;
+    }
+    if (!wasOrderConsumptionApplied(params.orderId)) {
+      const templateRows = buildConsumptionRowsFromTests(
+        (order?.tests ?? []).filter((test) => test.sample !== 'Imaging'),
+        consumptionTemplates
+      );
+      const draftRows = readOrderConsumptionDraft(params.orderId);
+      const rows = draftRows.length ? draftRows : templateRows;
+      const plan = allocateConsumption(rows, items);
+      if (plan.shortages.length === 0 && plan.entries.length > 0) {
+        consumeItems(plan.entries);
+      }
+      markOrderConsumptionApplied(params.orderId);
+    }
+    updateOrderStatus(params.orderId, 'Completed', {
+      completedByTechName: currentUser?.name,
+      completedByTechUserId: currentUser?.id,
+    });
     router.push('/lab-tech/completed-tests' as Href);
   };
 
   const generatePdf = (sample: Sample) => {
     if (typeof window === 'undefined') return;
-    const tests = testsBySample[sample.id] ?? [];
+    const signedBy = (() => {
+      if (order?.completedByTechName?.trim()) {
+        const techId = order.completedByTechUserId?.trim();
+        return techId ? `${order.completedByTechName} (Lab Technician - ${techId})` : order.completedByTechName;
+      }
+      try {
+        const stored = window.localStorage.getItem(RESULTS_META_KEY);
+        const parsed = stored ? (JSON.parse(stored) as Record<string, StoredResultMeta>) : {};
+        const metaKeys = getResultMetaLookupKeys(order, params.orderId);
+        for (const key of metaKeys) {
+          const fromMeta = parsed[key]?.signedBy?.trim();
+          if (fromMeta) return fromMeta;
+        }
+      } catch {
+        // ignore
+      }
+      return 'Unknown User';
+    })();
+    const tests = testsBySample[sample.id] ?? fallbackTestIdsBySample[sample.id] ?? [];
     const html = `
       <html>
         <head>
@@ -211,18 +465,26 @@ export default function ResultsMulti() {
           ${tests
             .map((testId) => {
               const template = getTemplate(testId);
-              const rows = (results[sample.id]?.[testId] ?? template?.rows.map((row) => ({ ...row, value: '' })) ?? []);
+              const rows = results[sample.id]?.[testId] ?? template.rows.map((row) => ({ ...row, value: '' }));
               return `
                 <h3>${template?.name ?? testId}</h3>
                 <table>
                   <tr><th>Parameter</th><th>Result</th><th>Unit</th><th>Range</th><th>Flag</th></tr>
                   ${rows
-                    .map((row) => `<tr><td>${row.parameter}</td><td>${row.value ?? ''}</td><td>${row.unit}</td><td>${row.min}-${row.max}</td><td>${htmlFlag(row.value ?? '', row)}</td></tr>`)
+                    .map((row) => {
+                      const rangeText = row.reference?.trim()
+                        ? row.reference
+                        : Number.isFinite(row.min) && Number.isFinite(row.max)
+                        ? `${row.min}-${row.max}`
+                        : 'N/A';
+                      return `<tr><td>${row.parameter}</td><td>${row.value ?? ''}</td><td>${row.unit || '-'}</td><td>${rangeText}</td><td>${htmlFlag(row.value ?? '', row)}</td></tr>`;
+                    })
                     .join('')}
                 </table>
               `;
             })
             .join('')}
+          <div class="meta-item" style="margin-top: 12px; font-weight: 700;">Verified By: ${signedBy}</div>
         </body>
       </html>
     `;
@@ -237,7 +499,7 @@ export default function ResultsMulti() {
   return (
     <DashboardLayout title="Result Entry">
       {samples.map((sample) => {
-        const testIds = testsBySample[sample.id] ?? [];
+        const testIds = testsBySample[sample.id] ?? fallbackTestIdsBySample[sample.id] ?? [];
         return (
           <FormCard key={sample.id}>
             <View style={styles.sampleHeader}>
@@ -250,7 +512,6 @@ export default function ResultsMulti() {
 
             {testIds.map((testId) => {
               const template = getTemplate(testId);
-              if (!template) return null;
               const rows = results[sample.id]?.[testId] ?? template.rows.map((row) => ({ ...row, value: '' }));
               return (
                 <View key={`${sample.id}-${testId}`} style={styles.testBlock}>
@@ -277,7 +538,13 @@ export default function ResultsMulti() {
                           editable={!isReadOnly}
                         />
                         <Text style={styles.cellText}>{row.unit}</Text>
-                        <Text style={styles.cellText}>{row.min}-{row.max}</Text>
+                        <Text style={styles.cellText}>
+                          {row.reference?.trim()
+                            ? row.reference
+                            : Number.isFinite(row.min) && Number.isFinite(row.max)
+                            ? `${row.min}-${row.max}`
+                            : 'N/A'}
+                        </Text>
                         <View style={[styles.flagBadge, { backgroundColor: flagStyle.background }]}>
                           <Text style={[styles.flagText, { color: flagStyle.color }]}>{flag}</Text>
                         </View>
@@ -292,8 +559,16 @@ export default function ResultsMulti() {
       })}
 
       <View style={styles.actions}>
-        <PrimaryButton label="Save Draft" onPress={persist} disabled={isReadOnly} />
-        {!isReadOnly ? <PrimaryButton label="Mark Order Completed" onPress={handleComplete} /> : null}
+        <PrimaryButton
+          label="Save Draft"
+          onPress={() => {
+            void persist().catch(() => {
+              Alert.alert('Save failed', 'Could not save results to the database. Please try again.');
+            });
+          }}
+          disabled={isReadOnly}
+        />
+        {!isReadOnly ? <PrimaryButton label="Mark Order Completed" onPress={() => void handleComplete()} /> : null}
       </View>
     </DashboardLayout>
   );

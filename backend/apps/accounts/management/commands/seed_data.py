@@ -24,7 +24,7 @@ class Command(BaseCommand):
             username="admin",
             defaults={
                 "email": "admin@example.com",
-                "role": "DOCTOR",
+                "role": "LAB_TECH",
                 "is_staff": True,
                 "is_superuser": True,
             },
@@ -33,16 +33,16 @@ class Command(BaseCommand):
             admin.set_password("ChangeMe123!")
             admin.save()
 
-        doctor, _ = User.objects.get_or_create(
+        lab_tech_user, _ = User.objects.get_or_create(
             username="dr_salim",
             defaults={
                 "email": "dr.salim@example.com",
-                "role": "DOCTOR",
+                "role": "LAB_TECH",
             },
         )
-        if not doctor.has_usable_password():
-            doctor.set_password("ChangeMe123!")
-            doctor.save()
+        if not lab_tech_user.has_usable_password():
+            lab_tech_user.set_password("ChangeMe123!")
+            lab_tech_user.save()
 
         receptionist, _ = User.objects.get_or_create(
             username="reception_1",
@@ -72,7 +72,7 @@ class Command(BaseCommand):
                 "dob": "1992-05-12",
                 "gender": "female",
                 "phone": "01000000001",
-                "primary_doctor": doctor,
+                "primary_lab_tech": lab_tech_user,
                 "consent_signed": True,
                 "external_id": "PAT-0001",
             },
@@ -83,7 +83,7 @@ class Command(BaseCommand):
                 "dob": "1986-11-03",
                 "gender": "male",
                 "phone": "01000000002",
-                "primary_doctor": doctor,
+                "primary_lab_tech": lab_tech_user,
                 "consent_signed": True,
                 "external_id": "PAT-0002",
             },
@@ -94,7 +94,7 @@ class Command(BaseCommand):
                 "dob": "1979-02-19",
                 "gender": "female",
                 "phone": "01000000003",
-                "primary_doctor": doctor,
+                "primary_lab_tech": lab_tech_user,
                 "consent_signed": True,
                 "external_id": "PAT-0003",
             },
@@ -115,6 +115,30 @@ class Command(BaseCommand):
                 "name": "Lipid Panel",
                 "category": "Chemistry",
                 "default_price": Decimal("200.00"),
+                "turnaround_hours": 24,
+            },
+        )
+        glucose, _ = LabTestType.objects.get_or_create(
+            code="GLUCOSE",
+            defaults={
+                "name": "Blood Glucose",
+                "category": "Chemistry",
+                "default_price": Decimal("90.00"),
+                "result_unit": "mg/dL",
+                "reference_min": Decimal("70.00"),
+                "reference_max": Decimal("140.00"),
+                "turnaround_hours": 12,
+            },
+        )
+        vitamin_d, _ = LabTestType.objects.get_or_create(
+            code="VITAMIN-D",
+            defaults={
+                "name": "Vitamin D",
+                "category": "Chemistry",
+                "default_price": Decimal("200.00"),
+                "result_unit": "ng/mL",
+                "reference_min": Decimal("30.00"),
+                "reference_max": Decimal("100.00"),
                 "turnaround_hours": 24,
             },
         )
@@ -237,3 +261,6 @@ class Command(BaseCommand):
         )
 
         self.stdout.write(self.style.SUCCESS("Seed data created."))
+
+
+

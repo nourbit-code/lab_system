@@ -1,44 +1,24 @@
-import { View, StyleSheet, Text } from 'react-native';
+import { Text } from 'react-native';
 
 import { DashboardLayout } from '@/components/layouts/DashboardLayout';
 import { FormCard } from '@/components/ui/FormCard';
-import { TextInputField } from '@/components/ui/TextInputField';
-import { PrimaryButton } from '@/components/ui/PrimaryButton';
+import { UserProfileSummaryCard } from '@/components/ui/UserProfileSummaryCard';
 import { theme } from '@/constants/theme';
+import { useAuth } from '@/hooks/useAuth';
 
 export default function LabTechProfile() {
+  const { currentUser, users } = useAuth();
+  const user = users.find((item) => item.id === currentUser?.id);
+
   return (
     <DashboardLayout title="Profile">
-      <FormCard>
-        <Text style={styles.sectionTitle}>Profile Information</Text>
-        <View style={styles.fieldGrid}>
-          <TextInputField label="Name" placeholder="Lab Tech 01" />
-          <TextInputField label="Role" placeholder="Lab Technician" />
-          <TextInputField label="Department" placeholder="Hematology" />
-          <TextInputField label="Shift" placeholder="Morning" />
-          <TextInputField label="Contact" placeholder="+20 10 123 4567" />
-          <TextInputField label="Password" placeholder="Change password" />
-        </View>
-        <View style={styles.actions}>
-          <PrimaryButton label="Update Profile" />
-        </View>
-      </FormCard>
+      {user ? (
+        <UserProfileSummaryCard user={user} title="My Profile" />
+      ) : (
+        <FormCard>
+          <Text style={{ fontFamily: theme.font.body, color: theme.colors.ink }}>Profile data is not available.</Text>
+        </FormCard>
+      )}
     </DashboardLayout>
   );
 }
-
-const styles = StyleSheet.create({
-  actions: {
-    marginTop: theme.spacing.md,
-    alignItems: 'flex-start',
-  },
-  fieldGrid: {
-    marginTop: theme.spacing.md,
-    gap: theme.spacing.md,
-  },
-  sectionTitle: {
-    fontFamily: theme.font.heading,
-    fontSize: 16,
-    color: theme.colors.ink,
-  },
-});

@@ -1,5 +1,6 @@
 import React, { createContext, PropsWithChildren, useContext, useEffect, useMemo, useState } from 'react';
-import { Platform } from 'react-native';
+
+import { apiRequest } from '@/utils/api';
 
 type InsuranceSettings = {
   providers: string[];
@@ -12,12 +13,14 @@ type InsuranceSettingsState = InsuranceSettings & {
   getDiscountForProvider: (provider?: string) => number;
 };
 
+type ApiInsuranceProvider = {
+  id: number;
+  name: string;
+  discount_percent: string;
+  is_active: boolean;
+};
+
 const InsuranceSettingsContext = createContext<InsuranceSettingsState | undefined>(undefined);
-
-const SETTINGS_KEY = 'clinic_insurance_settings';
-const LEGACY_PROVIDERS_KEY = 'clinic_insurance_providers';
-
-const defaultProviders = ['AXA', 'MetLife', 'Allianz', 'Bupa', 'Misr'];
 
 function sanitizeProvider(input: string) {
   return input.trim();
@@ -28,103 +31,110 @@ function clampPercent(value: number) {
   return Math.max(0, Math.min(100, value));
 }
 
-function mergeDiscounts(providers: string[], discounts: Record<string, number>) {
-  const next: Record<string, number> = { ...discounts };
-  providers.forEach((provider) => {
-    if (next[provider] === undefined) {
-      next[provider] = 0;
-    }
-  });
-  return next;
+function parseDiscount(value: string | number) {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : 0;
 }
 
 export function InsuranceSettingsProvider({ children }: PropsWithChildren) {
-  const [providers, setProviders] = useState<string[]>(defaultProviders);
-  const [discounts, setDiscounts] = useState<Record<string, number>>(
-    mergeDiscounts(defaultProviders, {}),
-  );
-  const [hydrated, setHydrated] = useState(false);
+  const [providerRows, setProviderRows] = useState<ApiInsuranceProvider[]>([]);
 
   useEffect(() => {
-    if (Platform.OS !== 'web') return;
-
-    const stored = window.localStorage.getItem(SETTINGS_KEY);
-    if (stored) {
+    let cancelled = false;
+    const load = async () => {
       try {
-        const parsed = JSON.parse(stored) as InsuranceSettings;
-        if (parsed?.providers?.length) {
-          const merged = mergeDiscounts(parsed.providers, parsed.discounts ?? {});
-          setProviders(parsed.providers);
-          setDiscounts(merged);
-          setHydrated(true);
-          return;
+        const rows = await apiRequest<ApiInsuranceProvider[]>('/api/v1/insurance-providers/');
+        if (!cancelled) {
+          setProviderRows(rows.filter((row) => row.is_active !== false));
         }
       } catch {
-        // ignore
-      }
-    }
-
-    const legacy = window.localStorage.getItem(LEGACY_PROVIDERS_KEY);
-    if (legacy) {
-      try {
-        const parsed = JSON.parse(legacy) as string[];
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          const merged = mergeDiscounts(parsed, {});
-          setProviders(parsed);
-          setDiscounts(merged);
-          setHydrated(true);
+        if (!cancelled) {
+          setProviderRows([]);
         }
-      } catch {
-        // ignore
       }
-    }
-
-    setHydrated(true);
+    };
+    load();
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
-  useEffect(() => {
-    if (Platform.OS === 'web' && hydrated) {
-      window.localStorage.setItem(
-        SETTINGS_KEY,
-        JSON.stringify({ providers, discounts }),
-      );
-    }
-  }, [providers, discounts, hydrated]);
+  const providers = useMemo(
+    () => providerRows.map((row) => row.name).sort((a, b) => a.localeCompare(b)),
+    [providerRows]
+  );
+
+  const discounts = useMemo(() => {
+    const next: Record<string, number> = {};
+    providerRows.forEach((row) => {
+      next[row.name] = parseDiscount(row.discount_percent);
+    });
+    return next;
+  }, [providerRows]);
 
   const addProvider = (provider: string) => {
     const cleaned = sanitizeProvider(provider);
     if (!cleaned) return;
-    setProviders((prev) => {
-      const exists = prev.some((item) => item.toLowerCase() === cleaned.toLowerCase());
-      if (exists) return prev;
-      return [...prev, cleaned];
-    });
-    setDiscounts((prev) => {
-      if (prev[cleaned] !== undefined) return prev;
-      return { ...prev, [cleaned]: 0 };
-    });
+    const exists = providerRows.some((row) => row.name.toLowerCase() === cleaned.toLowerCase());
+    if (exists) return;
+
+    const tempId = -(Date.now());
+    setProviderRows((prev) => [
+      ...prev,
+      { id: tempId, name: cleaned, discount_percent: '0.00', is_active: true },
+    ]);
+
+    void (async () => {
+      try {
+        const created = await apiRequest<ApiInsuranceProvider>('/api/v1/insurance-providers/', {
+          method: 'POST',
+          body: {
+            name: cleaned,
+            discount_percent: '0.00',
+            is_active: true,
+          },
+        });
+        setProviderRows((prev) => prev.map((row) => (row.id === tempId ? created : row)));
+      } catch {
+        setProviderRows((prev) => prev.filter((row) => row.id !== tempId));
+      }
+    })();
   };
 
   const setDiscount = (provider: string, percent: number) => {
     const cleaned = sanitizeProvider(provider);
     if (!cleaned) return;
-    setDiscounts((prev) => ({
-      ...prev,
-      [cleaned]: clampPercent(percent),
-    }));
+    const clamped = clampPercent(percent);
+    const matched = providerRows.find((row) => row.name.toLowerCase() === cleaned.toLowerCase());
+    if (!matched) return;
+
+    setProviderRows((prev) =>
+      prev.map((row) =>
+        row.id === matched.id ? { ...row, discount_percent: clamped.toFixed(2) } : row
+      )
+    );
+
+    void apiRequest(`/api/v1/insurance-providers/${matched.id}/`, {
+      method: 'PATCH',
+      body: {
+        discount_percent: clamped.toFixed(2),
+      },
+    }).catch(() => {
+      // optimistic update retained
+    });
   };
 
   const getDiscountForProvider = (provider?: string) => {
     if (!provider) return 0;
     const normalized = provider.toLowerCase();
-    const match = Object.keys(discounts).find((key) => key.toLowerCase() === normalized);
+    const match = providerRows.find((row) => row.name.toLowerCase() === normalized);
     if (!match) return 0;
-    return discounts[match] ?? 0;
+    return parseDiscount(match.discount_percent);
   };
 
   const value = useMemo(
     () => ({ providers, discounts, addProvider, setDiscount, getDiscountForProvider }),
-    [providers, discounts],
+    [providers, discounts, providerRows]
   );
 
   return React.createElement(InsuranceSettingsContext.Provider, { value }, children);
@@ -137,3 +147,4 @@ export function useInsuranceSettings() {
   }
   return ctx;
 }
+

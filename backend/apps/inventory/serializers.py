@@ -1,6 +1,6 @@
 from rest_framework import serializers
 
-from .models import InventoryItem, InventoryTransaction
+from .models import InventoryItem, InventoryPurchaseOrder, InventoryTransaction
 
 
 class InventoryItemSerializer(serializers.ModelSerializer):
@@ -12,4 +12,10 @@ class InventoryItemSerializer(serializers.ModelSerializer):
 class InventoryTransactionSerializer(serializers.ModelSerializer):
     class Meta:
         model = InventoryTransaction
+        fields = '__all__'
+
+
+class InventoryPurchaseOrderSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = InventoryPurchaseOrder
         fields = '__all__'

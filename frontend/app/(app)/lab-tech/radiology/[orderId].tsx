@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Image, Modal, Platform, Pressable, ScrollView, View, StyleSheet, Text } from 'react-native';
+import { Alert, Image, Modal, Platform, Pressable, ScrollView, View, StyleSheet, Text } from 'react-native';
 import { useLocalSearchParams } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import * as dicomParser from 'dicom-parser';
@@ -12,8 +12,27 @@ import { PrimaryButton } from '@/components/ui/PrimaryButton';
 import { TextInputField } from '@/components/ui/TextInputField';
 import { SelectField } from '@/components/ui/SelectField';
 import { theme } from '@/constants/theme';
+import { buildUserSignature, useAuth } from '@/hooks/useAuth';
+import { useInventory } from '@/hooks/useInventory';
 import { useOrders, Order } from '@/hooks/useOrders';
 import { usePatients } from '@/hooks/usePatients';
+import { API_BASE_URL, apiRequest } from '@/utils/api';
+import {
+  allocateConsumption,
+  buildConsumptionRowsFromTests,
+  getAvailableQuantity,
+  markOrderConsumptionApplied,
+  wasOrderConsumptionApplied,
+  type ConsumptionTemplateRow,
+} from '@/utils/inventoryConsumption';
+
+type ApiScanResult = {
+  id: number;
+  scan_order: number;
+  finding_text: string | null;
+  image_file: string | null;
+  reported_at: string | null;
+};
 
 function pickImagingTests(order?: Order) {
   if (!order) return [];
@@ -63,6 +82,8 @@ function ViewerSlider({
 export default function RadiologyUploadDetail() {
   const params = useLocalSearchParams<{ orderId?: string }>();
   const { orders, updateOrderStatus } = useOrders();
+  const { currentUser } = useAuth();
+  const { items, consumptionTemplates, consumeItems } = useInventory();
   const { patients } = usePatients();
   const [dicomImageUri, setDicomImageUri] = useState<string | null>(null);
   const [dicomMeta, setDicomMeta] = useState<{ rows: number; cols: number } | null>(null);
@@ -74,6 +95,7 @@ export default function RadiologyUploadDetail() {
       scanId: string;
       fingerprint: string;
       name: string;
+      sourceUri: string;
       pixels: Uint16Array | Uint8Array;
       info: { rows: number; cols: number; slope: number; intercept: number; frames: number };
       meta: { rows: number; cols: number };
@@ -124,12 +146,14 @@ export default function RadiologyUploadDetail() {
   const [laterality, setLaterality] = useState<string>('N/A');
   const [severity, setSeverity] = useState<string>('Normal');
   const [followUp, setFollowUp] = useState<string>('None');
-  const [techName, setTechName] = useState<string>('');
   const [findings, setFindings] = useState<string>('');
+  const [consumptionRows, setConsumptionRows] = useState<ConsumptionTemplateRow[]>([]);
+  const [hasManualConsumptionEdit, setHasManualConsumptionEdit] = useState(false);
+  const [activeConsumptionRow, setActiveConsumptionRow] = useState<number | null>(null);
   const [notes, setNotes] = useState<string>('');
   const [reportSaved, setReportSaved] = useState<string | null>(null);
   const [selectModal, setSelectModal] = useState<{
-    field: 'modality' | 'bodyPart' | 'laterality' | 'severity' | 'followUp' | null;
+    field: 'modality' | 'bodyPart' | 'laterality' | 'severity' | 'followUp' | 'consumptionItem' | null;
     label: string;
     options: string[];
   }>({ field: null, label: '', options: [] });
@@ -177,12 +201,39 @@ export default function RadiologyUploadDetail() {
     statusSetRef.current.add(order.id);
     updateStatusRef.current(order.id, 'In Progress');
   }, [order?.id, order?.status]);
+
   const patientRecord = useMemo(
     () => patients.find((patient) => patient.id === order?.patientId),
     [patients, order?.patientId],
   );
-  const imagingTests = pickImagingTests(order);
+  const imagingTests = useMemo(() => pickImagingTests(order), [order?.tests]);
+  const stockItemNames = useMemo(
+    () => Array.from(new Set(items.map((item) => item.name.trim()).filter(Boolean))).sort((a, b) => a.localeCompare(b)),
+    [items]
+  );
+  const autoConsumptionRows = useMemo(
+    () => buildConsumptionRowsFromTests(imagingTests, consumptionTemplates),
+    [imagingTests, consumptionTemplates]
+  );
+  const shortages = useMemo(
+    () =>
+      consumptionRows
+        .filter((row) => Number(row.quantity) > 0)
+        .map((row) => {
+          const required = Number(row.quantity);
+          const available = getAvailableQuantity(row.itemName, items);
+          const missing = Math.max(0, required - available);
+          return { ...row, required, available, missing };
+        })
+        .filter((row) => row.missing > 0),
+    [consumptionRows, items]
+  );
+  useEffect(() => {
+    if (hasManualConsumptionEdit) return;
+    setConsumptionRows(autoConsumptionRows);
+  }, [autoConsumptionRows, hasManualConsumptionEdit]);
   const patientName = order?.patientName ?? 'Unknown Patient';
+  const techName = currentUser?.name?.trim() || 'Lab Technician';
   const orderId = order?.id ?? params.orderId ?? 'Unknown';
   const isCompleted = order?.status === 'Completed';
   const patientId = order?.patientId ?? '—';
@@ -206,7 +257,10 @@ export default function RadiologyUploadDetail() {
   const followUpOptions = ['None', 'Repeat Imaging', 'Clinical Correlation', 'Specialist Referral'];
   const openSelect = (field: typeof selectModal.field, label: string, options: string[]) =>
     setSelectModal({ field, label, options });
-  const closeSelect = () => setSelectModal({ field: null, label: '', options: [] });
+  const closeSelect = () => {
+    setSelectModal({ field: null, label: '', options: [] });
+    setActiveConsumptionRow(null);
+  };
   const commitSelect = (value: string) => {
     switch (selectModal.field) {
       case 'modality':
@@ -223,6 +277,14 @@ export default function RadiologyUploadDetail() {
         break;
       case 'followUp':
         setFollowUp(value);
+        break;
+      case 'consumptionItem':
+        if (activeConsumptionRow !== null) {
+          setHasManualConsumptionEdit(true);
+          setConsumptionRows((prev) =>
+            prev.map((entry, idx) => (idx === activeConsumptionRow ? { ...entry, itemName: value } : entry))
+          );
+        }
         break;
       default:
         break;
@@ -466,6 +528,7 @@ export default function RadiologyUploadDetail() {
   };
 
   const buildReportPayload = () => {
+    const signedBy = buildUserSignature(currentUser);
     const scanIds = Array.from(
       new Set([
         ...uploadImages.map((item) => item.scanId),
@@ -489,12 +552,15 @@ export default function RadiologyUploadDetail() {
         severity,
         followUp,
         techName,
+        techUserId: currentUser?.id,
+        techRole: currentUser?.role,
+        signedBy,
         timestamp: reportTimestamp,
       },
       scans: {
         scanIds,
-        images: uploadImages.map((item) => ({ scanId: item.scanId })),
-        dicoms: dicomItems.map((item) => ({ scanId: item.scanId })),
+        images: uploadImages.map((item) => ({ scanId: item.scanId, uri: item.uri })),
+        dicoms: dicomItems.map((item) => ({ scanId: item.scanId, previewUri: item.previewUri, sourceUri: item.sourceUri })),
       },
       pins: {
         byScan: pinsByScan,
@@ -504,8 +570,33 @@ export default function RadiologyUploadDetail() {
     };
   };
 
-  const handleSubmitReport = () => {
+  const handleSubmitReport = async () => {
     if (isCompleted) return;
+    if (order?.id && !wasOrderConsumptionApplied(order.id)) {
+      const requestedRows = consumptionRows
+        .map((row) => ({ itemName: row.itemName.trim(), quantity: Number(row.quantity) }))
+        .filter((row) => row.itemName && Number.isFinite(row.quantity) && row.quantity > 0);
+      const plan = allocateConsumption(requestedRows, items);
+      if (plan.shortages.length) {
+        const details = plan.shortages
+          .map((shortage) => `${shortage.itemName}: need ${shortage.required}, available ${shortage.available}`)
+          .join('\n');
+        Alert.alert('Insufficient stock', details);
+        return;
+      }
+      if (plan.entries.length) {
+        consumeItems(plan.entries);
+      }
+      markOrderConsumptionApplied(order.id);
+    }
+    try {
+      await persistRadiologyToBackend();
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unable to save radiology result to backend.';
+      Alert.alert('Save failed', message);
+      return;
+    }
+
     const payload = buildReportPayload();
     if (Platform.OS === 'web') {
       const orderKey = 'radiology_reports_by_order';
@@ -520,11 +611,115 @@ export default function RadiologyUploadDetail() {
       upsert(orderKey, orderId);
       upsert(patientKey, patientId);
       setReportSaved(`Report saved for Order ${orderId} and Patient ${patientId}.`);
-      if (order?.id) updateOrderStatus(order.id, 'Completed');
+      if (order?.id) {
+        updateOrderStatus(order.id, 'Completed', {
+          completedByTechName: currentUser?.name,
+          completedByTechUserId: currentUser?.id,
+        });
+      }
       return;
     }
     setReportSaved('Report saved.');
-    if (order?.id) updateOrderStatus(order.id, 'Completed');
+    if (order?.id) {
+      updateOrderStatus(order.id, 'Completed', {
+        completedByTechName: currentUser?.name,
+        completedByTechUserId: currentUser?.id,
+      });
+    }
+  };
+
+  const readCookie = (name: string) => {
+    if (typeof document === 'undefined') return '';
+    const match = document.cookie.match(new RegExp(`(?:^|; )${name}=([^;]*)`));
+    return match ? decodeURIComponent(match[1]) : '';
+  };
+
+  const ensureCsrfCookie = async () => {
+    await fetch(`${API_BASE_URL}/api/v1/auth/csrf`, {
+      method: 'GET',
+      credentials: 'include',
+    });
+  };
+
+  const dataUrlToFile = async (dataUrl: string, filename: string) => {
+    const response = await fetch(dataUrl);
+    const blob = await response.blob();
+    return new File([blob], filename, { type: blob.type || 'application/octet-stream' });
+  };
+
+  const multipartRequest = async (path: string, method: 'POST' | 'PATCH', body: FormData) => {
+    let token = readCookie('csrftoken');
+    if (!token) {
+      await ensureCsrfCookie();
+      token = readCookie('csrftoken');
+    }
+    const response = await fetch(`${API_BASE_URL}${path}`, {
+      method,
+      credentials: 'include',
+      headers: token ? { 'X-CSRFToken': token } : undefined,
+      body,
+    });
+    if (!response.ok) {
+      const text = await response.text();
+      throw new Error(`Multipart ${method} ${path} failed (${response.status}): ${text || response.statusText}`);
+    }
+    return response;
+  };
+
+  const persistRadiologyToBackend = async () => {
+    const scanOrderIds = imagingTests
+      .map((test) => {
+        const match = /^scan-(\d+)$/i.exec(test.id);
+        if (!match) return null;
+        const parsed = Number(match[1]);
+        return Number.isFinite(parsed) ? parsed : null;
+      })
+      .filter((value): value is number => value !== null);
+
+    if (scanOrderIds.length === 0) return;
+
+    const mediaSources = [
+      ...uploadImages.map((item) => ({ scanId: item.scanId, dataUrl: item.uri, fileName: `${item.scanId}.png` })),
+      ...dicomItems
+        .filter((item) => !!item.sourceUri)
+        .map((item) => ({ scanId: item.scanId, dataUrl: item.sourceUri, fileName: item.name || `${item.scanId}.dcm` })),
+    ];
+
+    for (let index = 0; index < scanOrderIds.length; index += 1) {
+      const scanOrderId = scanOrderIds[index];
+      const media = mediaSources[index] ?? mediaSources[0] ?? null;
+      const findingText = [findings.trim(), notes.trim()].filter(Boolean).join('\n\n') || null;
+
+      const existing = await apiRequest<ApiScanResult[]>(`/api/v1/scan-results/?scan_order=${scanOrderId}`);
+      const formData = new FormData();
+      formData.append('scan_order', String(scanOrderId));
+      formData.append('finding_text', findingText ?? '');
+      formData.append('reported_at', new Date().toISOString());
+      formData.append('source_system', 'frontend_radiology');
+      formData.append('external_ref', String(orderId));
+      if (currentUser?.id) {
+        formData.append('reported_by', String(currentUser.id));
+      }
+      if (media?.dataUrl) {
+        const fallbackName = `${media.scanId || `scan-${scanOrderId}`}.dcm`;
+        const file = await dataUrlToFile(media.dataUrl, media.fileName || fallbackName);
+        formData.append('image_file', file);
+      }
+
+      if (existing.length > 0) {
+        await multipartRequest(`/api/v1/scan-results/${existing[0].id}/`, 'PATCH', formData);
+      } else {
+        await multipartRequest('/api/v1/scan-results/', 'POST', formData);
+      }
+
+      await apiRequest(`/api/v1/scan-orders/${scanOrderId}/`, {
+        method: 'PATCH',
+        body: {
+          status: 'completed',
+          performed_at: new Date().toISOString(),
+        },
+      });
+    }
   };
 
   const getScanIdForFingerprint = (fingerprint: string, orderKey: string) => {
@@ -730,6 +925,7 @@ export default function RadiologyUploadDetail() {
         dicomFiles.map(async (file, index) => {
           const uniqueSuffix = dicomKeyRef.current++;
           const fingerprint = `${file.name}-${file.size}-${file.lastModified}`;
+          const sourceUri = await readAsDataUrl(file);
           const buffer = await file.arrayBuffer();
           const dataSet = dicomParser.parseDicom(new Uint8Array(buffer));
           const rows = dataSet.uint16('x00280010') ?? 0;
@@ -760,6 +956,7 @@ export default function RadiologyUploadDetail() {
             scanId: getScanIdForFingerprint(fingerprint, orderId),
             fingerprint,
             name: file.name,
+            sourceUri,
             pixels,
             info,
             meta: { rows, cols },
@@ -994,6 +1191,45 @@ export default function RadiologyUploadDetail() {
     rightIsDraggingRef.current = false;
   };
 
+  const leftViewerWebHandlers = (Platform.OS === 'web'
+    ? {
+        onWheel: (event: any) => handleWheel(event, 'left'),
+        onMouseDown: (event: any) => {
+          setActiveViewer('left');
+          handleMouseDown(event);
+        },
+        onMouseMove: handleMouseMove,
+        onMouseUp: handleMouseUp,
+        onClick: handleLeftClick,
+        onMouseLeave: handleMouseLeave,
+      }
+    : {}) as any;
+
+  const rightViewerWebHandlers = (Platform.OS === 'web'
+    ? {
+        onWheel: (event: any) => handleWheel(event, 'right'),
+        onMouseDown: (event: any) => {
+          setActiveViewer('right');
+          handleRightMouseDown(event);
+        },
+        onMouseMove: handleRightMouseMove,
+        onMouseUp: handleRightMouseUp,
+        onClick: handleRightClick,
+        onMouseLeave: handleRightMouseLeave,
+      }
+    : {}) as any;
+
+  const fullViewerWebHandlers = (Platform.OS === 'web'
+    ? {
+        onWheel: handleFullWheel,
+        onMouseDown: handleFullMouseDown,
+        onMouseMove: handleFullMouseMove,
+        onMouseUp: handleFullMouseUp,
+        onClick: handleFullClick,
+        onMouseLeave: handleFullMouseLeave,
+      }
+    : {}) as any;
+
   return (
     <DashboardLayout title="Radiology Upload">
       <View style={styles.pageRow}>
@@ -1007,15 +1243,7 @@ export default function RadiologyUploadDetail() {
               const { width, height } = event.nativeEvent.layout;
               setViewerSize({ width, height });
             }}
-            onWheel={(event) => handleWheel(event, 'left')}
-            onMouseDown={(event) => {
-              setActiveViewer('left');
-              handleMouseDown(event);
-            }}
-            onMouseMove={handleMouseMove}
-            onMouseUp={handleMouseUp}
-            onClick={handleLeftClick}
-            onMouseLeave={handleMouseLeave}
+            {...leftViewerWebHandlers}
             onStartShouldSetResponder={() => true}
             onResponderGrant={() => setActiveViewer('left')}
           >
@@ -1099,15 +1327,7 @@ export default function RadiologyUploadDetail() {
                 const { width, height } = event.nativeEvent.layout;
                 setRightViewerSize({ width, height });
               }}
-              onWheel={(event) => handleWheel(event, 'right')}
-              onMouseDown={(event) => {
-                setActiveViewer('right');
-                handleRightMouseDown(event);
-              }}
-              onMouseMove={handleRightMouseMove}
-              onMouseUp={handleRightMouseUp}
-              onClick={handleRightClick}
-              onMouseLeave={handleRightMouseLeave}
+              {...rightViewerWebHandlers}
               onStartShouldSetResponder={() => true}
               onResponderGrant={() => setActiveViewer('right')}
             >
@@ -1199,12 +1419,7 @@ export default function RadiologyUploadDetail() {
                 const { width, height } = event.nativeEvent.layout;
                 setFullViewerSize({ width, height });
               }}
-              onWheel={handleFullWheel}
-              onMouseDown={handleFullMouseDown}
-              onMouseMove={handleFullMouseMove}
-              onMouseUp={handleFullMouseUp}
-              onClick={handleFullClick}
-              onMouseLeave={handleFullMouseLeave}
+              {...fullViewerWebHandlers}
               onStartShouldSetResponder={() => true}
             >
               {fullScreenViewer === 'left' ? (
@@ -1606,13 +1821,99 @@ export default function RadiologyUploadDetail() {
               <View style={styles.infoBlockFull}>
                 <TextArea label="Findings" placeholder="Describe findings..." value={findings} onChangeText={setFindings} editable={!isCompleted} />
               </View>
+              <View style={styles.infoBlockFull}>
+                <View style={styles.panelCard}>
+                  <Text style={styles.panelTitle}>Consumption Summary</Text>
+                  {shortages.length ? (
+                    <View style={styles.shortageBox}>
+                      <Text style={styles.shortageTitle}>Low stock warning</Text>
+                      {shortages.map((row) => (
+                        <Text key={`r-short-${row.itemName}`} style={styles.shortageText}>
+                          {`${row.itemName}: required ${row.required}, available ${row.available}`}
+                        </Text>
+                      ))}
+                    </View>
+                  ) : null}
+                  <View style={styles.panelGrid}>
+                    {consumptionRows.map((row, index) => (
+                      <View key={`r-cons-${index}`} style={styles.consumptionRow}>
+                        <View style={styles.consumptionField}>
+                          <SelectField
+                            label="Item"
+                            value={row.itemName || 'Select item'}
+                            onPress={
+                              isCompleted
+                                ? undefined
+                                : () => {
+                                    if (!stockItemNames.length) return;
+                                    setActiveConsumptionRow(index);
+                                    openSelect('consumptionItem', 'Select Inventory Item', stockItemNames);
+                                  }
+                            }
+                          />
+                        </View>
+                        <View style={styles.qtyField}>
+                          <TextInputField
+                            label="Qty"
+                            value={String(row.quantity)}
+                            keyboardType="number-pad"
+                            editable={!isCompleted}
+                            onChangeText={(value) => {
+                              setHasManualConsumptionEdit(true);
+                              setConsumptionRows((prev) =>
+                                prev.map((entry, idx) =>
+                                  idx === index
+                                    ? { ...entry, quantity: Number(value.replace(/[^0-9]/g, '') || '0') }
+                                    : entry
+                                )
+                            );
+                          }}
+                        />
+                      </View>
+                        {!isCompleted ? (
+                          <Pressable
+                            style={styles.inlineRemoveButton}
+                            onPress={() => {
+                              setHasManualConsumptionEdit(true);
+                              setConsumptionRows((prev) => prev.filter((_, idx) => idx !== index));
+                            }}
+                          >
+                            <Text style={styles.inlineRemoveText}>Remove</Text>
+                          </Pressable>
+                        ) : null}
+                      </View>
+                    ))}
+                    {!consumptionRows.length ? <Text style={styles.workflowHint}>No template set for these scans yet.</Text> : null}
+                    {!isCompleted ? (
+                      <View style={styles.consumptionActions}>
+                        <Pressable
+                          style={styles.secondaryButton}
+                          onPress={() => {
+                            setHasManualConsumptionEdit(true);
+                            setConsumptionRows((prev) => [...prev, { itemName: stockItemNames[0] ?? '', quantity: 1 }]);
+                          }}
+                        >
+                          <Text style={styles.secondaryButtonText}>Add Extra Item</Text>
+                        </Pressable>
+                        <Pressable
+                          style={styles.ghostButton}
+                          onPress={() => {
+                            setHasManualConsumptionEdit(false);
+                            setConsumptionRows(autoConsumptionRows);
+                          }}
+                        >
+                          <Text style={styles.ghostButtonText}>Reset To Template</Text>
+                        </Pressable>
+                      </View>
+                    ) : null}
+                  </View>
+                </View>
+              </View>
               <View style={styles.infoBlockHalf}>
                 <TextInputField
                   label="Radiologist/Tech Name"
-                  placeholder="Enter name"
                   value={techName}
-                  onChangeText={setTechName}
-                  editable={!isCompleted}
+                  editable={false}
                 />
               </View>
               <View style={styles.infoBlockHalf}>
@@ -2198,6 +2499,112 @@ const styles = StyleSheet.create({
     fontFamily: theme.font.body,
     fontSize: 12,
     color: theme.colors.slate,
+  },
+  panelCard: {
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+    borderRadius: theme.radius.md,
+    padding: theme.spacing.md,
+    gap: theme.spacing.sm,
+    backgroundColor: '#FFFFFF',
+  },
+  panelTitle: {
+    fontFamily: theme.font.heading,
+    fontSize: 14,
+    color: theme.colors.ink,
+  },
+  workflowHint: {
+    fontFamily: theme.font.body,
+    fontSize: 12,
+    color: theme.colors.slate,
+  },
+  panelGrid: {
+    gap: theme.spacing.sm,
+  },
+  shortageBox: {
+    borderWidth: 1,
+    borderColor: '#FCA5A5',
+    borderRadius: theme.radius.sm,
+    backgroundColor: '#FEF2F2',
+    padding: theme.spacing.sm,
+    gap: 4,
+    marginTop: theme.spacing.xs,
+  },
+  shortageTitle: {
+    fontFamily: theme.font.heading,
+    fontSize: 12,
+    color: '#991B1B',
+    textTransform: 'uppercase',
+    letterSpacing: 0.6,
+  },
+  shortageText: {
+    fontFamily: theme.font.body,
+    fontSize: 12,
+    color: '#B91C1C',
+  },
+  consumptionRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-end',
+    gap: theme.spacing.sm,
+  },
+  consumptionField: {
+    flex: 1,
+  },
+  qtyField: {
+    width: 110,
+  },
+  inlineRemoveButton: {
+    paddingHorizontal: 8,
+    paddingVertical: 6,
+    borderRadius: theme.radius.sm,
+    backgroundColor: '#FEE2E2',
+    borderWidth: 1,
+    borderColor: '#FCA5A5',
+    marginBottom: 3,
+  },
+  inlineRemoveText: {
+    fontFamily: theme.font.body,
+    fontSize: 12,
+    color: '#991B1B',
+  },
+  consumptionActions: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: theme.spacing.sm,
+  },
+  secondaryButton: {
+    borderWidth: 1,
+    borderColor: '#CBD5F5',
+    borderRadius: theme.radius.md,
+    paddingVertical: 14,
+    paddingHorizontal: theme.spacing.lg,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: '#FFFFFF',
+  },
+  secondaryButtonText: {
+    fontFamily: theme.font.heading,
+    fontSize: 13,
+    textTransform: 'uppercase',
+    letterSpacing: 1,
+    color: '#1D4ED8',
+  },
+  ghostButton: {
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    borderRadius: theme.radius.md,
+    paddingVertical: 14,
+    paddingHorizontal: theme.spacing.lg,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: '#F8FAFC',
+  },
+  ghostButtonText: {
+    fontFamily: theme.font.heading,
+    fontSize: 13,
+    textTransform: 'uppercase',
+    letterSpacing: 1,
+    color: '#64748B',
   },
   infoBlockFull: {
     width: '100%',
